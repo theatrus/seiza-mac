@@ -236,9 +236,9 @@ jobs:
             '' \
             "### New in ${version}" \
             '' \
-            '- StarXTerminator works again in Parallax videos. 0.10.0 refused every rc-astro command chosen in Settings, and the App Sandbox would not have let it run one. Seiza now runs outside the sandbox; it stays signed and notarized, and the Quick Look and thumbnail extensions stay sandboxed.' \
-            '- On first launch Seiza brings settings, calibration masters, live stacks, catalogs and AI models out of the old sandbox folder, leaving folders already outside alone. Calibration masters are rebuilt once. Going back to 0.10.0 afterwards keeps its settings but not those folders.' \
-            '- Retains Seiza 0.56.0, AI Noise Reduction and saved processing from 0.10.0.' \
+            '- StarXTerminator works with a standard RC-Astro install. 0.10.1 could not remember rc-astro when RC-Astro installed it, as it does by default, and Settings showed "Could not open() the item". Choose rc-astro again in Settings → Star separation if it was not saved.' \
+            '- Uses Seiza 0.61.0 for plate solving, stacking, star analysis and Parallax videos.' \
+            '- Retains running outside the App Sandbox from 0.10.1, and AI Noise Reduction and saved processing from 0.10.0.' \
             '' \
             "- [Download the universal DMG](${release_base}/Seiza-${version}-universal.dmg)" \
             "- [Download the zipped application](${release_base}/Seiza-${version}-universal.zip)" \
