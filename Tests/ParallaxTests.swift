@@ -71,6 +71,37 @@ final class ParallaxTests: XCTestCase {
         XCTAssertEqual(settings.resolve(), executable)
     }
 
+    /// RC-Astro's installer leaves rc-astro owned by root and read-only to
+    /// the user. 0.10.1 saved it with a security-scoped bookmark, which macOS
+    /// refuses for such a file, so Settings turned it away. Uses the real
+    /// bookmark code, not stubs.
+    @MainActor
+    func testRcAstroSettingsSaveAReadOnlyExecutableWithRealBookmarks() throws {
+        let suite = "RcAstro-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let executable = directory.appendingPathComponent("rc-astro")
+        try Data("#!/bin/sh\n".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: executable.path)
+
+        let settings = RcAstroSettings(defaults: defaults)
+        XCTAssertNoThrow(try settings.save(executable))
+        XCTAssertEqual(settings.resolve()?.standardizedFileURL, executable.standardizedFileURL)
+        // A fresh store reads what an earlier launch saved.
+        XCTAssertEqual(RcAstroSettings(defaults: defaults).resolve()?.standardizedFileURL, executable.standardizedFileURL)
+
+        // A security-scoped bookmark saved by an earlier version still resolves.
+        let writable = directory.appendingPathComponent("rc-astro-writable")
+        try Data("#!/bin/sh\n".utf8).write(to: writable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: writable.path)
+        defaults.set(try writable.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil),
+                     forKey: "rcAstroExecutableBookmark")
+        XCTAssertEqual(RcAstroSettings(defaults: defaults).resolve()?.standardizedFileURL, writable.standardizedFileURL)
+    }
+
     @MainActor
     func testRcAstroSettingsUpdateExistingAndNewParallaxWindows() async throws {
         let suite = "RcAstro-\(UUID().uuidString)"
@@ -1875,6 +1906,65 @@ final class ParallaxLocalFixtureTests: XCTestCase {
         XCTAssertEqual(session.composition.stops[index].dolly, 0)
         XCTAssertEqual(session.composition.stops[index].pullBackToWholeImage, true)
         print("BigQ starless source: \(plan.tour.count) generated stops, preview ready")
+    }
+
+    /// The user's path end to end: open a stretched image, turn on Use
+    /// StarXTerminator with the rc-astro picked in Settings, prepare the
+    /// preview, then export the video. Needs a licensed rc-astro, found at
+    /// TEST_RUNNER_SEIZA_RC_ASTRO or RC-Astro's default install.
+    @MainActor
+    func testStarXTerminatorSplitsTheOpenedImageForPreviewAndExport() async throws {
+        let root = try fixtures().appendingPathComponent("sources/northamerica")
+        let executable = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SEIZA_RC_ASTRO"]
+            ?? "/Applications/RC-Astro/CLI/rc-astro")
+        guard FileManager.default.isExecutableFile(atPath: executable.path) else {
+            throw XCTSkip("rc-astro is not installed at \(executable.path)")
+        }
+        let suite = "RcAstro-E2E-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // Real bookmarks and the real executable check, as Settings saves them.
+        let settings = RcAstroSettings(defaults: defaults)
+        try settings.save(executable)
+        XCTAssertNotNil(settings.resolve(), "The saved rc-astro bookmark does not resolve")
+
+        let model = ImageDocumentModel(url: root.appendingPathComponent("northamerica.jpg"))
+        let session = ParallaxSession(model: model, rcAstroSettings: settings)
+        defer { session.close() }
+        session.automaticPreview = false
+        var events: [String] = []
+        func waitForOperation(_ what: String) async throws {
+            let deadline = ContinuousClock.now + .seconds(900)
+            while session.isBusy, ContinuousClock.now < deadline {
+                if events.last != session.status { events.append(session.status) }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            XCTAssertFalse(session.isBusy, "\(what) timed out: \(session.status)")
+            XCTAssertNil(session.error, "\(what): \(events.joined(separator: " | "))")
+        }
+        try await waitForOperation("Snapshot")
+        XCTAssertEqual(session.inputNames[.separator], "rc-astro")
+        session.automaticSeparation = true
+        XCTAssertTrue(session.canPrepare, session.preparationIssue ?? "StarXTerminator source should be ready")
+
+        session.preparePreview()
+        try await waitForOperation("StarXTerminator preview")
+        XCTAssertTrue(session.hasPreview, session.error ?? "The preview did not prepare")
+        XCTAssertGreaterThan(session.summary?.detectedStars ?? 0, 100)
+        XCTAssertTrue(session.preparationNotes.contains { $0.contains("StarXTerminator") },
+                      "No StarXTerminator split was reported: \(session.preparationNotes)")
+        session.requestFrame()
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertNotNil(session.previewImage, "The preview frame did not render")
+
+        let movie = FileManager.default.temporaryDirectory.appendingPathComponent("Seiza-StarX-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: movie) }
+        session.exportVideo(to: movie)
+        try await waitForOperation("StarXTerminator export")
+        XCTAssertEqual(session.exportedURL, movie, session.status)
+        let tracks = try await AVURLAsset(url: movie).loadTracks(withMediaType: .video)
+        XCTAssertEqual(tracks.count, 1)
+        print("StarXTerminator end to end: \(events.joined(separator: " | "))")
     }
 
     private func fixtures() throws -> URL {

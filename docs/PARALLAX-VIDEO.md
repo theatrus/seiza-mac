@@ -610,8 +610,12 @@ loader rejected stripped host proc-macro dylibs with a misaligned LINKEDIT strin
 pool. Xcode still controls stripping the final app. Both Rust architecture targets
 are required for the universal build.
 
-Release QA still needs the real licensed StarXTerminator executable from the
-signed app, signed bookmark behavior, Intel runtime/software encoding,
+`ParallaxLocalFixtureTests.testStarXTerminatorSplitsTheOpenedImageForPreviewAndExport`
+runs the user's path with a real licensed `rc-astro` (opt in with
+`TEST_RUNNER_SEIZA_VALIDATE_DROPBOX=1`; `TEST_RUNNER_SEIZA_RC_ASTRO` overrides
+the default `/Applications/RC-Astro/CLI/rc-astro`): open an image, turn on
+StarXTerminator, prepare the preview and export the video. Release QA still
+needs Intel runtime/software encoding,
 unsupported codecs, larger-image memory characterization, wider astronomical footage,
 faint gradients, saturated stars, galaxies, and moving labels. The optional
 separator UI does not establish its signed distribution feasibility.
@@ -656,8 +660,11 @@ images. The offline catalogues must already be installed.
 ## Shared RC-Astro settings
 
 Choose the licensed `rc-astro` executable once in Settings → Star separation.
-The security-scoped selection survives app restarts and is shared by Parallax
-windows. Existing windows apply changed settings after any current native step
+The selection is kept as a plain bookmark, survives app restarts and is shared
+by Parallax windows. It is not security-scoped: the app runs outside the
+sandbox, and macOS refuses a security-scoped bookmark to a file the user cannot
+write, which is how RC-Astro's installer leaves `rc-astro` (owned by root).
+Security-scoped selections saved by earlier versions still resolve. Existing windows apply changed settings after any current native step
 finishes; the active operation retains its original input scope. Clear removes
 the preference for every open window. Missing, non-executable or inaccessible
 commands require choosing the executable again. Imported layer pairs continue

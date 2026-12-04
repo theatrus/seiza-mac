@@ -415,7 +415,7 @@ seiza download-data prebuilt --output /path/to/catalogs
 ```
 
 If you created a catalog directory on the command line, choose that directory
-in Seiza's Settings. Seiza remembers it as a security-scoped bookmark. The main object catalog supplies named-star and deep-sky overlays,
+in Seiza's Settings. Seiza remembers it across launches. The main object catalog supplies named-star and deep-sky overlays,
 `transients.bin` supplies dated transient overlays, and `minor-bodies.bin`
 supplies comet and asteroid positions at the image acquisition time. Solving and
 catalogue loading begin only when requested by Solve or a video operation. If
@@ -519,8 +519,9 @@ DerivedData/Build/Products/Debug/Seiza.app
 
 Open `Seiza.xcodeproj` to run and sign it with a local development team.
 
-This branch targets `seiza-cabi`/`seiza` 0.56.0,
-`seiza-parallax` 0.26.0, `seiza-stacking` 0.64.0 and `seiza-download` 0.12.0.
+This branch targets `seiza-cabi`/`seiza` 0.61.0,
+`seiza-parallax` 0.31.0, `seiza-stacking` 0.69.0, `seiza-compose` 0.5.0 and
+`seiza-download` 0.13.0.
 The shared file coordinator introduced by [Seiza #406](https://github.com/theatrus/seiza/pull/406)
 is upstream. Swift calls its C ABI directly; the Mac calibration coordinator has
 moved upstream.
