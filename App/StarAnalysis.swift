@@ -398,8 +398,11 @@ enum StarAnalysisContract {
                 try reject("cell \(cell.row),\(cell.col) star count is negative")
             }
             cellStarTotal += cell.starCount
+            // The core divides a vector length by its weight, so a cell whose
+            // stars all point one way can round a hair above 1. The overlay
+            // clamps it for display.
             guard cell.thetaCoherence.isFinite,
-                cell.thetaCoherence >= 0, cell.thetaCoherence <= 1
+                cell.thetaCoherence >= 0, cell.thetaCoherence <= 1 + 1e-9
             else {
                 try reject("cell \(cell.row),\(cell.col) coherence is outside [0, 1]")
             }

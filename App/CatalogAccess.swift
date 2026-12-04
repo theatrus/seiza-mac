@@ -56,13 +56,18 @@ final class RcAstroSettings: ObservableObject {
     private let bookmarkKey = "rcAstroExecutableBookmark"
     private let pathKey = "rcAstroExecutablePath"
 
+    // Plain bookmarks: the app runs outside the sandbox, and macOS refuses a
+    // security-scoped bookmark to a file the user cannot write, such as the
+    // root-owned rc-astro RC-Astro's installer puts in /Applications
+    // ("Could not open() the item"). Security-scoped bookmarks saved by
+    // older versions still resolve this way.
     init(defaults: UserDefaults = .standard,
          makeBookmark: @escaping (URL) throws -> Data = {
-             try $0.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+             try $0.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
          },
          readBookmark: @escaping (Data) throws -> (URL, Bool) = {
              var stale = false
-             let url = try URL(resolvingBookmarkData: $0, options: [.withSecurityScope, .withoutUI],
+             let url = try URL(resolvingBookmarkData: $0, options: [.withoutUI],
                                relativeTo: nil, bookmarkDataIsStale: &stale)
              return (url, stale)
          },

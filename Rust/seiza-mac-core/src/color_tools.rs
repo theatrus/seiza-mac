@@ -1,11 +1,14 @@
 //! File orchestration for the published color operations; all pixel mathematics
 //! and fit validation stay in Seiza. The managed host publishes staged outputs.
+use seiza_compose::{
+    ColorCrop, ColorNormalization, ColorOptions, ColorTransfer, ForaxxOptions,
+    NarrowbandBalanceOptions, NarrowbandPalette,
+};
 use seiza_fits::{HeaderValue, WriteHeaderCard};
 use seiza_stacking::{
-    ColorCrop, ColorNormalization, ColorOptions, ColorTransfer, ContinuumFitOptions,
-    ContinuumOrigin, ContinuumPhotometryOptions, ContinuumPlan, ContinuumPsfOptions,
-    ContinuumSource, ContinuumSources, ContinuumTransfer, FitsFrame, ForaxxOptions, LinearImage,
-    NarrowbandBalanceOptions, NarrowbandPalette,
+    ContinuumFitOptions, ContinuumOrigin, ContinuumPhotometryOptions, ContinuumPlan,
+    ContinuumPsfOptions, ContinuumSource, ContinuumSources, ContinuumTransfer, FitsFrame,
+    LinearImage,
 };
 use seiza_stretch::{SampleDomain, StretchConfig, StretchParams, StretchStack};
 use serde::Deserialize;
@@ -252,7 +255,7 @@ fn narrowband(request: &Request, inputs: &[Input]) -> Result<(LinearImage, Value
     let mut balance = request.balance_options;
     balance.has_sii = palette.requires_sii();
     let report = if request.balance {
-        Some(seiza_stacking::balance_narrowband(&mut packed, &balance).map_err(|e| e.to_string())?)
+        Some(seiza_compose::balance_narrowband(&mut packed, &balance).map_err(|e| e.to_string())?)
     } else {
         None
     };
@@ -273,7 +276,7 @@ fn narrowband(request: &Request, inputs: &[Input]) -> Result<(LinearImage, Value
     let ha = plane(0).map_err(|e| e.to_string())?;
     let oiii = plane(1).map_err(|e| e.to_string())?;
     let sii = plane(2).map_err(|e| e.to_string())?;
-    let mut image = seiza_stacking::combine_narrowband(
+    let mut image = seiza_compose::combine_narrowband(
         &ha,
         &oiii,
         palette.requires_sii().then_some(&sii),
@@ -450,7 +453,7 @@ fn stars(request: &Request, inputs: &[Input]) -> Result<(LinearImage, Value), St
     } else {
         require_linear(&inputs[0])?;
         require_linear(&inputs[1])?;
-        seiza_stacking::stretch_rgb_stars(
+        seiza_compose::stretch_rgb_stars(
             &inputs[0].frame.image,
             &inputs[1].frame.image,
             request.star_amount,
@@ -472,7 +475,7 @@ fn stars(request: &Request, inputs: &[Input]) -> Result<(LinearImage, Value), St
         };
         seiza_stacking::reduce_green_excess(&mut image, request.green_reduction)
             .map_err(|e| e.to_string())?;
-        seiza_stacking::screen_rgb_star_layer(&mut image, &layer, request.star_reduction)
+        seiza_compose::screen_rgb_star_layer(&mut image, &layer, request.star_reduction)
             .map_err(|e| e.to_string())?;
         image
     } else {

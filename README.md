@@ -8,7 +8,7 @@ objects in it. Turn a finished image into a camera tour with depth, motion, and
 titles. Image processing and video encoding run locally; optional online
 stellar-distance lookup sends sky coordinates to astronomical catalogues.
 
-[**Download Seiza for Mac 0.10.1**](https://github.com/theatrus/seiza-mac/releases/latest/download/Seiza-0.10.1-universal.dmg) · [Release notes and other downloads](https://github.com/theatrus/seiza-mac/releases/latest)
+[**Download Seiza for Mac 0.10.2**](https://github.com/theatrus/seiza-mac/releases/latest/download/Seiza-0.10.2-universal.dmg) · [Release notes and other downloads](https://github.com/theatrus/seiza-mac/releases/latest)
 
 **Also from Seiza:** [Core, CLI, and libraries](https://github.com/theatrus/seiza) ·
 [Seiza for Windows](https://github.com/theatrus/seiza-win) ·
@@ -33,15 +33,19 @@ Plate solving and sky-panel analysis are optional, including for mosaics.
 
 ![The Stack tab shows selected lights, automatic calibration and the Stack action](docs/images/stacking-calibration/direct-stack.jpg)
 
-## StarXTerminator works in 0.10.1
+## StarXTerminator works with a standard RC-Astro install in 0.10.2
 
-Seiza 0.10.0 refused every `rc-astro` command chosen in **Settings → Star
-separation**, and macOS would not have let it run one anyway. Seiza now runs
-outside the App Sandbox, so Parallax videos can split stars with your own
-licensed RC-Astro install. Seiza is still signed and notarized, and its Quick
-Look and thumbnail extensions stay sandboxed. On first launch it brings your
-settings, calibration masters, live stacks, catalogs and AI models out of the
-old sandbox folder.
+Seiza 0.10.1 left the App Sandbox so Parallax videos could run your own
+licensed `rc-astro`, but **Settings → Star separation** still could not remember
+the copy RC-Astro installs by default and showed "Could not open() the item".
+0.10.2 remembers it, so StarXTerminator splits stars for Parallax videos. If
+0.10.1 did not save your choice, choose `rc-astro` again. This release also
+moves to Seiza 0.61.0.
+
+Seiza 0.10.1 runs outside the App Sandbox. It is still signed and notarized,
+and its Quick Look and thumbnail extensions stay sandboxed. On first launch it
+brings your settings, calibration masters, live stacks, catalogs and AI models
+out of the old sandbox folder.
 
 ## AI noise reduction and saved processing in 0.10.0
 
@@ -415,7 +419,7 @@ seiza download-data prebuilt --output /path/to/catalogs
 ```
 
 If you created a catalog directory on the command line, choose that directory
-in Seiza's Settings. Seiza remembers it as a security-scoped bookmark. The main object catalog supplies named-star and deep-sky overlays,
+in Seiza's Settings. Seiza remembers it across launches. The main object catalog supplies named-star and deep-sky overlays,
 `transients.bin` supplies dated transient overlays, and `minor-bodies.bin`
 supplies comet and asteroid positions at the image acquisition time. Solving and
 catalogue loading begin only when requested by Solve or a video operation. If
@@ -445,7 +449,7 @@ and refits the whole frame as its window changes size.
 
 ## Download
 
-[**Download Seiza for Mac 0.10.1**](https://github.com/theatrus/seiza-mac/releases/latest/download/Seiza-0.10.1-universal.dmg), open it, and drag Seiza to Applications.
+[**Download Seiza for Mac 0.10.2**](https://github.com/theatrus/seiza-mac/releases/latest/download/Seiza-0.10.2-universal.dmg), open it, and drag Seiza to Applications.
 
 Or install with [Homebrew](https://brew.sh) from the
 [theatrus/homebrew-seiza tap](https://github.com/theatrus/homebrew-seiza):
@@ -519,8 +523,9 @@ DerivedData/Build/Products/Debug/Seiza.app
 
 Open `Seiza.xcodeproj` to run and sign it with a local development team.
 
-This branch targets `seiza-cabi`/`seiza` 0.56.0,
-`seiza-parallax` 0.26.0, `seiza-stacking` 0.64.0 and `seiza-download` 0.12.0.
+This branch targets `seiza-cabi`/`seiza` 0.61.0,
+`seiza-parallax` 0.31.0, `seiza-stacking` 0.69.0, `seiza-compose` 0.5.0 and
+`seiza-download` 0.13.0.
 The shared file coordinator introduced by [Seiza #406](https://github.com/theatrus/seiza/pull/406)
 is upstream. Swift calls its C ABI directly; the Mac calibration coordinator has
 moved upstream.

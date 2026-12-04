@@ -119,10 +119,11 @@ final class ParallaxSession: ObservableObject {
     private var undoStates = [ParallaxComposition]()
     private var redoStates = [ParallaxComposition]()
 
-    convenience init(model: ImageDocumentModel) {
+    convenience init(model: ImageDocumentModel, rcAstroSettings: RcAstroSettings? = nil) {
         let wcs: WCSResult?
         if case .solved(let solution) = model.solveState { wcs = solution.wcs } else { wcs = nil }
-        self.init(sourceURL: model.url, processing: model.processingConfiguration, wcs: wcs, preview: model.exportImage)
+        self.init(sourceURL: model.url, processing: model.processingConfiguration, wcs: wcs, preview: model.exportImage,
+                  rcAstroSettings: rcAstroSettings)
         document = model
     }
 
@@ -896,12 +897,18 @@ final class ParallaxSession: ObservableObject {
 
     func exportVideo() {
         guard canPrepare else { return }
-        synchronizeDocumentSolution()
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.mpeg4Movie]
         panel.nameFieldStringValue = (sourceName as NSString).deletingPathExtension + "-parallax.mp4"
         panel.title = "Export Parallax Video"
         guard panel.runModal() == .OK, let destination = panel.url else { return }
+        exportVideo(to: destination)
+    }
+
+    /// Export to `destination` as the Export menu does after its save panel.
+    func exportVideo(to destination: URL) {
+        guard canPrepare else { return }
+        synchronizeDocumentSolution()
         do {
             let request = try request(preview: false), files = files!, codec = codec
             let existing = sceneVideo

@@ -24,6 +24,8 @@
  *     functions -> release with seiza_rendered_image16_free().
  *   - SeizaBackgroundModel* returned by seiza_background_fit
  *       -> release with seiza_background_model_free().
+ *   - SeizaImageFile* returned by seiza_read_image
+ *       -> release with seiza_image_file_free().
  *   - SeizaLiveStacker* returned by seiza_live_stacker_create / _open_fits /
  *     _open_context
  *       -> release with seiza_live_stacker_free(), or consume with
@@ -72,8 +74,9 @@
  *     state and remain valid only until its next mutable call, finish, or free.
  *   - const float* / uint32_t* from seiza_stack_snapshot_* point INTO the
  *     immutable SeizaStackSnapshot and dangle when the snapshot is freed.
- *   - const char* from seiza_core_version, seiza_stacking_output_version and
- *     seiza_stretch_output_version is static and is never freed.
+ *   - const char* from seiza_core_version, seiza_stacking_output_version,
+ *     seiza_compose_output_version and seiza_stretch_output_version is static
+ *     and is never freed.
  *   - the `json` argument to a SeizaCatalogSetupProgressCallback is valid only
  *     for the duration of that one callback; copy it if you need it afterward.
  *   - the pixels a SeizaParallaxFrameCallback receives, and the JSON a
@@ -184,6 +187,14 @@
 #define SEIZA_TOLERANCE_ALLOW_FLAT_GAIN_OFFSET_MISMATCH (1 << 7)
 
 /*
+ Opt in to a flat whose recorded telescope name differs from the light's,
+ as after an equipment profile was renamed. This bit is the value, not a
+ presence flag; clear means the names must agree. Focal length, filter and
+ rotator checks still apply.
+ */
+#define SEIZA_TOLERANCE_ALLOW_FLAT_TELESCOPE_MISMATCH (1 << 8)
+
+/*
  The light's recorded rotator angle is compared, as for any frame.
  */
 #define SEIZA_LIGHT_ROTATION_RECORDED 0
@@ -266,6 +277,11 @@ typedef struct SeizaFileRestoration SeizaFileRestoration;
 typedef struct SeizaFlatGroups SeizaFlatGroups;
 
 /*
+ A whole image and its header, read by [`seiza_read_image`].
+ */
+typedef struct SeizaImageFile SeizaImageFile;
+
+/*
  An opaque incremental stacker. Release it with
  [`seiza_live_stacker_free`], or consume it with
  [`seiza_live_stacker_finish`].
@@ -325,6 +341,12 @@ typedef struct SeizaRenderedImage16 SeizaRenderedImage16;
  it while any call using it is running.
  */
 typedef struct SeizaSatelliteCatalog SeizaSatelliteCatalog;
+
+/*
+ An opaque sharpening model, open on a backend. Release it with
+ [`seiza_sharpen_model_free`]. One thread may run it at a time.
+ */
+typedef struct SeizaSharpenModel SeizaSharpenModel;
 
 /*
  A compact immutable live-stack result for non-destructive output. It owns
@@ -418,7 +440,8 @@ typedef struct {
 typedef struct {
   /*
    Bitwise OR of the `SEIZA_TOLERANCE_HAS_*` flags this struct overrides,
-   optionally with `SEIZA_TOLERANCE_ALLOW_FLAT_GAIN_OFFSET_MISMATCH`.
+   optionally with `SEIZA_TOLERANCE_ALLOW_FLAT_GAIN_OFFSET_MISMATCH` and
+   `SEIZA_TOLERANCE_ALLOW_FLAT_TELESCOPE_MISMATCH`.
    */
   uint32_t known;
   /*
@@ -469,6 +492,18 @@ typedef struct {
 typedef void (*SeizaStackReintegrateProgressCallback)(uint32_t, size_t, size_t, void*);
 
 typedef void (*SeizaCatalogSetupProgressCallback)(const char*, void*);
+
+/*
+ The size of an image [`seiza_read_image`] read.
+ */
+typedef struct {
+  size_t width;
+  size_t height;
+  /*
+   1, or 3 for RGB.
+   */
+  size_t channels;
+} SeizaImageFileInfo;
 
 /*
  Where a window [`seiza_read_image_window`] read lies, and the image it
@@ -538,7 +573,8 @@ typedef struct {
 } SeizaSnrSample;
 
 /*
- Progress callback for [`seiza_rc_astro_process_file_json`]: the fraction
+ Progress callback for [`seiza_rc_astro_process_file_json`] and
+ [`seiza_rc_astro_process_files_json`]: the fraction
  complete in `[0, 1]` as the tool reports it, plus the caller's context
  pointer. Called on the thread that made the call.
  */
@@ -654,6 +690,15 @@ const char *seiza_core_version(void);
  `seiza_core_version`: it moves only when that output changes. The string is static and is never freed.
  */
 const char *seiza_stacking_output_version(void);
+
+/*
+ The `seiza-compose` crate version, not the Seiza release, whose color
+ composition, color calibration, narrowband balance and star layer output
+ this library reproduces. Key cached color pictures on it as well as on
+ `seiza_stacking_output_version`; it moves only when that output changes.
+ The string is static and is never freed.
+ */
+const char *seiza_compose_output_version(void);
 
 /*
  The `seiza-stretch` crate version, not the Seiza release, whose stretch
@@ -798,9 +843,13 @@ char *seiza_color_combine_lrgb_json(const char *request_json,
  `Foraxx-HOO` take no `sii`, and the rest need one. The Foraxx palettes
  stretch each channel first, setting its median to `foraxxTargetMedian`
  (0.2) and its black point `foraxxShadowsClip` (-2.8) normal-equivalent
- MADs below the median, so their output is display-referred. The other
- fields are those of [`seiza_color_combine_rgb_json`], and so are the
- returned JSON (with the palette's upper-case name as the label and
+ MADs below the median, so their output is display-referred.
+ `foraxxMaskSmoothing` (0, which applies none) is the standard deviation,
+ in pixels and at most 64, of a Gaussian blur applied to the Foraxx blend
+ factors before they mix the channels, which removes the speckle OIII
+ noise gives them; pixels a channel does not cover carry no weight in it.
+ The other fields are those of [`seiza_color_combine_rgb_json`], and so are
+ the returned JSON (with the palette's upper-case name as the label and
  `"display"` as the Foraxx palettes' transfer) and `cancel`.
 
  # Safety
@@ -872,8 +921,8 @@ bool seiza_color_screen_rgb_stars(float *nebula,
                                   char **error_out);
 
 /*
- Screen display RGB stars after linked one-pixel cross erosion. Reduction
- in [0,1] blends toward the eroded star intensity while preserving RGB ratios.
+ Screen display RGB stars with optional reduction in [0,1], which draws
+ each star smaller about its center and keeps its colors; 1 is half size.
  Zero preserves ordinary screen output; all buffers share RGB display [0,1].
  Errors leave nebula unchanged. This does not change scientific linear data.
 
@@ -949,6 +998,36 @@ SeizaBackgroundModel *seiza_background_fit(const float *data,
                                            size_t mask_length,
                                            const char *config_json,
                                            char **error_out);
+
+/*
+ Fits the gradient an image has and a reference image of the same sky
+ has not.
+
+ `reference` is the reference on the image's own pixel grid, with the
+ same channels and length, and non-finite where it covers nothing. The
+ configuration's model must be `multiscale`. The returned model is used
+ and freed as one from [`seiza_background_fit`] is; its diagnostics JSON
+ holds `diagnostics.reference_scale`, the factor per channel that brings
+ the reference's brightness to the image's. Returns null on failure.
+
+ # Safety
+ `data` and `reference` must each point to as many readable floats as
+ their length says. A non-null `mask` must point to `mask_length` readable
+ bytes containing only zero or one. A non-null `config_json` must be
+ NUL-terminated. When non-null, `error_out` must point to writable storage
+ for one pointer.
+ */
+SeizaBackgroundModel *seiza_background_fit_against_reference(const float *data,
+                                                             size_t data_length,
+                                                             const float *reference,
+                                                             size_t reference_length,
+                                                             size_t width,
+                                                             size_t height,
+                                                             size_t channels,
+                                                             const uint8_t *mask,
+                                                             size_t mask_length,
+                                                             const char *config_json,
+                                                             char **error_out);
 
 /*
  # Safety
@@ -1030,6 +1109,36 @@ bool seiza_background_model_correct_in_place_with_strength(const SeizaBackground
                                                            uint32_t mode,
                                                            double strength,
                                                            char **error_out);
+
+/*
+ Corrects one rectangle of the fitted image in place. `data` is the
+ interleaved linear float samples of the `width` by `height` rectangle whose
+ top-left pixel is (`x`, `y`) in the fitted image, so `data_length` is
+ `width * height * channels`. Each sample gets the value
+ [`seiza_background_model_correct_in_place_with_strength`] gives it in the
+ whole image, so an image corrected tile by tile equals one corrected whole.
+
+ Returns false with an error, and leaves `data` unchanged, when the
+ rectangle reaches outside the fitted image, when `data_length` does not
+ match the rectangle, or when division is asked for and the divisor is
+ unusable at a pixel inside the rectangle. Tiles corrected before a refused
+ tile stay corrected.
+
+ # Safety
+ `model` must be a live pointer returned by [`seiza_background_fit`]. `data`
+ must point to `data_length` writable floats. When non-null, `error_out` must
+ point to writable storage for one pointer.
+ */
+bool seiza_background_model_correct_region_in_place_with_strength(const SeizaBackgroundModel *model,
+                                                                  float *data,
+                                                                  size_t data_length,
+                                                                  size_t x,
+                                                                  size_t y,
+                                                                  size_t width,
+                                                                  size_t height,
+                                                                  uint32_t mode,
+                                                                  double strength,
+                                                                  char **error_out);
 
 /*
  # Safety
@@ -1126,6 +1235,39 @@ char *seiza_gaia_photometry_catalog_cone_json(const char *catalog_path,
                                               char **error_out);
 
 /*
+ Read the Gaia DR3 XP spectra of the stars on a `width` × `height` image
+ from the local spectra catalog (`stars-gaia-spectra.bin`, which
+ `seiza build-data gaia-spectra` builds). `catalog_path` is the catalog
+ file or the directory that holds it; null looks in the standard places.
+ `wcs_json` is a JSON object of the image's FITS WCS keywords, as
+ [`seiza_color_calibrate_json`] takes them.
+
+ Returns an owned JSON array of spectra, each with `sourceId`, `ra` and
+ `dec` (J2016.0 degrees), `wavelengths` (nanometres) and `flux`: what the
+ `spectral` options' `xpSpectra` take, so that a spectral calibration
+ predicts these stars from their spectra. Free the result, or an
+ `error_out` string, with [`seiza_string_free`].
+
+ # Safety
+ `catalog_path` must be null or a valid NUL-terminated string, and
+ `wcs_json` a valid NUL-terminated UTF-8 string. When non-null,
+ `error_out` must point to writable storage for one pointer.
+ */
+char *seiza_gaia_spectra_catalog_json(const char *catalog_path,
+                                      const char *wcs_json,
+                                      size_t width,
+                                      size_t height,
+                                      char **error_out);
+
+/*
+ The temperature in kelvins of the black body whose Gaia BP − RP colour
+ is `bp_rp`: what a spectral calibration takes a star without an XP
+ spectrum to be. Held at the ends of the table, 25 561 K at BP − RP −0.35
+ and 1 982 K at 3.5.
+ */
+double seiza_gaia_black_body_temperature(double bp_rp);
+
+/*
  Fit photometric colour calibration for an interleaved linear RGB image
  against Gaia DR3 star colours.
 
@@ -1184,6 +1326,16 @@ bool seiza_color_calibration_apply(float *data,
                                    const float *gains,
                                    const float *offsets,
                                    char **error_out);
+
+/*
+ The effective temperature in kelvins of a main sequence star of Gaia
+ colour `bp_rp`: the black body a spectral colour calibration takes a
+ star without an XP spectrum to be when the `spectral` options' `stars`
+ is `dwarf_sequence`. Held at 10 700 K and 3 060 K beyond the sequence.
+ The default, `gaia_black_body`, uses
+ [`seiza_gaia_black_body_temperature`].
+ */
+double seiza_spectral_star_temperature(double bp_rp);
 
 /*
  Render neutral, in place, the pixels of an interleaved linear RGB image
@@ -1286,9 +1438,11 @@ char *seiza_color_calibrate_and_stretch_json(float *data,
                                              char **error_out);
 
 /*
- [`seiza_color_calibrate_and_stretch_json`], rendering neutral before the
- stretch the pixels a stack's clipped raw samples reached, as
- [`seiza_color_neutralize_clipped`] does. `clipped` is the mono map
+ [`seiza_color_calibrate_and_stretch_json`], colouring before the stretch
+ the pixels a stack's clipped raw samples reached from the unclipped
+ light around them, so a clipped star core keeps its star's colour. A
+ clipped pixel with no unclipped light within reach is rendered neutral,
+ as [`seiza_color_neutralize_clipped`] renders it. `clipped` is the mono map
  [`seiza_live_stacker_clipped_fraction`] gives, `clipped_width` by
  `clipped_height` floats, on the image's grid or one it is a whole
  multiple of; null for none.
@@ -1348,7 +1502,9 @@ char *seiza_wcs_transform_json(const char *wcs_json, const char *transform_json,
  leads it), and `scores` (one entry per input in the original order). A
  score is null for an unreadable or unscorable frame; otherwise it
  contains `stars`, `medianStarArea`, `background`, `backgroundVariation`,
- and `score`.
+ `score`, `psfArea` (median flux over peak of the scored stars) and
+ `eccentricity` (of the scored stars' mean shape: the stretch they share;
+ null when too few stars could be shaped).
  `medianStarArea` is in half-resolution pixels, and background measurements
  use the scorer's half-resolution luminance units, not display pixels.
  See `seiza_stacking::ReferenceScore` for the native measurements.
@@ -1367,6 +1523,40 @@ char *seiza_wcs_transform_json(const char *wcs_json, const char *transform_json,
 char *seiza_stack_choose_reference_json(const char *paths_json,
                                         size_t concurrency,
                                         char **error_out);
+
+/*
+ Choose which lights a stack keeps, and how much each counts, from the
+ scores [`seiza_stack_choose_reference_json`] gave them.
+
+ `request_json` is `{"scores": [score or null, ...], "options"?: {...}}`,
+ the scores exactly as that call returned them. A light is turned away
+ only as an outlier against the batch's scored lights, for the first of
+ these it fails: `low-signal` (its `score`, starlight over the sky, below
+ `minimumRelativeScore` of the median: cloud, haze), `few-stars` (below
+ `minimumRelativeStars` of the median count), `elongated` (its
+ `eccentricity` more than `eccentricitySigma` robust spreads, and at
+ least `minimumEccentricityMargin`, above the median, or above
+ `maximumEccentricity`), and `soft` (its `psfArea` more than
+ `psfAreaSigma` robust spreads, and at least `minimumPsfAreaMargin` of the
+ median, above the median). Unscored lights are `unscored`. Every option is
+ optional and defaults as `seiza_stacking::FrameSelectionOptions` does.
+
+ The returned schema-1 JSON has `reference`, the best kept light as
+ `ranking` would order them, or null; `frames`, one verdict per light with
+ `kept`, and for a kept light its `psfArea` and `weightFactor` (the
+ reference's PSF area over its own, between `minimumWeightFactor` and
+ `maximumWeightFactor`), or for a rejected one its `reason`, `value` and
+ `limit`; the batch medians and limits; and `expectedSnrGain`, the
+ point-source signal to noise of the kept lights weighted this way over
+ that of every light at equal weight. Stack the kept lights against
+ `reference`, weighting by inverse noise variance, and pass their factors
+ to [`seiza_live_stacker_set_frame_weight_factors_json`].
+
+ # Safety
+ `request_json` must point to a NUL-terminated UTF-8 string. When
+ non-null, `error_out` must point to writable storage for one pointer.
+ */
+char *seiza_stack_select_frames_json(const char *request_json, char **error_out);
 
 /*
  Learn a sensor's hot and dead pixels from its lights, as the CLI's
@@ -1818,6 +2008,26 @@ bool seiza_live_stacker_set_match_tolerances(SeizaLiveStacker *stacker,
                                              char **error_out);
 
 /*
+ Multiply the weight of every frame later pushed from one of these paths
+ by its factor, as `seiza_stacking::LiveStacker::set_frame_weight_factors`
+ does: the `weightFactor` [`seiza_stack_select_frames_json`] gives each
+ kept light. `factors_json` is `[{"path": ..., "factor": ...}, ...]`. It
+ replaces any factors set before, and is refused unless the stack weights
+ by inverse noise variance, or for a factor that is not a finite positive
+ number. Returns false with `error_out` set when refused.
+
+ # Safety
+
+ `stacker` must be a live stacker from this library, with this call
+ externally synchronized against every other operation on it.
+ `factors_json` must point to a NUL-terminated UTF-8 string. When
+ non-null, `error_out` must point to writable storage for one pointer.
+ */
+bool seiza_live_stacker_set_frame_weight_factors_json(SeizaLiveStacker *stacker,
+                                                      const char *factors_json,
+                                                      char **error_out);
+
+/*
  Fill `tolerances` with the stack's own, every flag set: the gate its
  lights are judged under now.
 
@@ -1902,6 +2112,57 @@ SeizaLiveStacker *seiza_live_stacker_open_prepared_fits(const char *prepared_pat
                                                         char **error_out);
 
 /*
+ Resolves a display stretch on a reference image, without stretching it,
+ so that [`seiza_stretch_apply_plan`] can give other images the same curve.
+ Automatic stretches such as Auto-MTF otherwise take their curve from each
+ image, which hides the differences between them.
+
+ `channels` is 1 for mono or 3 for interleaved RGB. `stretch_json` is one
+ stretch configuration, as
+ [`seiza_rendered_image_open_with_stretch_config`] takes its `stretch`.
+ Returns the plan as owned JSON, `{"channels", "color_strategy",
+ "curves"}`, each curve an object whose `type` says which it is. Free it,
+ or an `error_out` string, with [`seiza_string_free`].
+
+ # Safety
+ `data` must point to `length` readable floats, `width * height *
+ channels` of them, and `stretch_json` must be a valid NUL-terminated UTF-8
+ string. When non-null, `error_out` must point to writable storage for one
+ pointer.
+ */
+char *seiza_stretch_resolve_json(const float *data,
+                                 size_t length,
+                                 size_t width,
+                                 size_t height,
+                                 size_t channels,
+                                 const char *stretch_json,
+                                 char **error_out);
+
+/*
+ Stretches an image with a plan and writes the result over `data`. The
+ plan is one [`seiza_stretch_resolve_json`] returned, or one of the
+ `stretchPlans` of [`seiza_color_calibrate_and_stretch_json`], for an image
+ of as many channels. Put images on one brightness scale first
+ ([`seiza_match_linear_json`]) when they are to be compared.
+
+ Returns false and leaves `data` as it was on an error. Free an
+ `error_out` string with [`seiza_string_free`].
+
+ # Safety
+ `data` must point to `length` writable floats, `width * height *
+ channels` of them, and `plan_json` must be a valid NUL-terminated UTF-8
+ string. When non-null, `error_out` must point to writable storage for one
+ pointer.
+ */
+bool seiza_stretch_apply_plan(float *data,
+                              size_t length,
+                              size_t width,
+                              size_t height,
+                              size_t channels,
+                              const char *plan_json,
+                              char **error_out);
+
+/*
  Measures a linear image's per-channel pixel noise, the estimator behind
  frame weights: the median absolute deviation of second differences along
  each axis, as a Gaussian standard deviation in the image's own units,
@@ -1923,6 +2184,74 @@ char *seiza_frame_noise_json(const float *data,
                              size_t height,
                              size_t channels,
                              char **error_out);
+
+/*
+ Measures a linear image's per-channel noise at the scale of `block` by
+ `block` pixels: the standard deviation of those blocks' means in the
+ image's own units. [`seiza_frame_noise_json`] reads neighbouring pixels,
+ so it under-reads the noise they share after drizzle or resampling. Blocks
+ several times the resampling's reach take it in, and blocks of one size
+ on the sky compare images of different pixel scales.
+
+ For independent noise it is [`seiza_frame_noise_json`]'s divided by
+ `block`, and that call's own at 1. Stars pass, but structure that covers
+ much of the image and curves within four blocks reads as noise.
+
+ Returns an owned JSON array with one number per channel, or `null` when
+ the image has too few whole blocks of finite samples, about 36 by 36.
+ Free it, or an `error_out` string, with [`seiza_string_free`].
+
+ # Safety
+ As [`seiza_frame_noise_json`].
+ */
+char *seiza_noise_at_scale_json(const float *data,
+                                size_t length,
+                                size_t width,
+                                size_t height,
+                                size_t channels,
+                                size_t block,
+                                char **error_out);
+
+/*
+ Fits the gain and offset that put a linear image on a reference's scale,
+ `reference = gain * image + offset`, for comparing finished masters.
+
+ The two images are registered to one grid and share their dimensions,
+ `channels` being 1 for mono or 3 for interleaved RGB. The fit weighs the
+ noise it measures in both, so it depends on neither's depth. It reads
+ means of blocks of pixels and leaves out any block that holds a
+ non-finite sample or an excluded pixel, or one value in both images, such
+ as an empty border. Pass null `mask` with zero
+ `mask_length` to exclude none, or `width * height` bytes where `1`
+ excludes a pixel. `options_json` is null or
+ `{"bin": 4, "clipSigma": 3.0}`, either field optional: the blocks' edge in
+ pixels, and how many robust sigmas from the line a block may lie.
+
+ Returns an owned JSON array with one `{"gain", "offset", "gainError",
+ "blocks", "rejected"}` per channel: `gainError` is the gain's standard
+ error from the images' noise, taken as independent from block to block,
+ `blocks` those the fit used and `rejected` those clipping left out. Fails
+ when a channel has too few blocks after masking and clipping, or too
+ little signal in common. Free the result, or an `error_out` string,
+ with [`seiza_string_free`].
+
+ # Safety
+ `image` and `reference` must each point to `length` readable floats,
+ `width * height * channels` of them. A non-null `mask` must point to
+ `mask_length` readable bytes containing only zero or one, and a non-null
+ `options_json` must be a valid NUL-terminated UTF-8 string. When non-null,
+ `error_out` must point to writable storage for one pointer.
+ */
+char *seiza_match_linear_json(const float *image,
+                              const float *reference,
+                              size_t length,
+                              size_t width,
+                              size_t height,
+                              size_t channels,
+                              const uint8_t *mask,
+                              size_t mask_length,
+                              const char *options_json,
+                              char **error_out);
 
 /*
  Load and atomically replace the masters used by later FITS/XISF pushes.
@@ -2440,6 +2769,26 @@ uint32_t seiza_drizzle_result_accepted_frames(const SeizaDrizzleResult *drizzle)
 uint32_t seiza_drizzle_result_rejected_frames(const SeizaDrizzleResult *drizzle);
 
 /*
+ The sum of the accepted frames' exposures in seconds, which
+ [`seiza_drizzle_result_write_fits`] writes as `LIVETIME`; NaN unless every frame's
+ is known.
+
+ # Safety
+ `drizzle` must be null or a live `SeizaDrizzleResult` pointer.
+ */
+double seiza_drizzle_result_total_exposure_seconds(const SeizaDrizzleResult *drizzle);
+
+/*
+ The filter every accepted frame was taken through, which
+ [`seiza_drizzle_result_write_fits`] writes as `FILTER`; null when the frames
+ differ or any does not say. Free it with [`seiza_string_free`].
+
+ # Safety
+ `drizzle` must be null or a live `SeizaDrizzleResult` pointer.
+ */
+char *seiza_drizzle_result_filter(const SeizaDrizzleResult *drizzle);
+
+/*
  Borrows the interleaved drizzled mean until the result is freed. Output
  samples no drop reached are `NaN`.
 
@@ -2562,6 +2911,26 @@ uint32_t seiza_stack_snapshot_accepted_frames(const SeizaStackSnapshot *snapshot
 uint32_t seiza_stack_snapshot_rejected_frames(const SeizaStackSnapshot *snapshot);
 
 /*
+ The sum of the accepted frames' exposures in seconds, which
+ [`seiza_stack_snapshot_write_fits`] writes as `LIVETIME`; NaN unless every frame's
+ is known.
+
+ # Safety
+ `snapshot` must be null or a live `SeizaStackSnapshot` pointer.
+ */
+double seiza_stack_snapshot_total_exposure_seconds(const SeizaStackSnapshot *snapshot);
+
+/*
+ The filter every accepted frame was taken through, which
+ [`seiza_stack_snapshot_write_fits`] writes as `FILTER`; null when the frames
+ differ or any does not say. Free it with [`seiza_string_free`].
+
+ # Safety
+ `snapshot` must be null or a live `SeizaStackSnapshot` pointer.
+ */
+char *seiza_stack_snapshot_filter(const SeizaStackSnapshot *snapshot);
+
+/*
  Borrows the immutable interleaved linear mean until the snapshot is freed.
 
  # Safety
@@ -2655,8 +3024,10 @@ char *seiza_catalog_status_json(const char *catalog_directory, char **error_out)
  Downloads and installs a solver-ready Seiza catalog preset.
 
  Preset `0` is the standard G≤17 blind-solving package, `1` is the optional
- G≤20 package, `2` installs every published catalog, and `3` installs only
- the Gaia photometry catalog that colour calibration reads. The call is
+ G≤20 package, `2` installs every published catalog, `3` installs only
+ the Gaia photometry catalog that colour calibration reads, and `4` only
+ the Gaia XP spectra catalog that spectral colour calibration predicts
+ stars from ([`seiza_gaia_spectra_catalog_json`]). The call is
  synchronous and must run off the UI thread. Progress JSON is valid only for
  the duration of each callback.
 
@@ -2711,7 +3082,10 @@ SeizaRenderedImage *seiza_rendered_image_open_with_rgb_stretch(const char *path,
  `StretchConfig` (the original schema), a non-empty array of configs, or an
  object with `stretch`, optional `background`, optional `deconvolution`,
  optional `sample_domain`, optional `interactive_preview` and optional
- `gpu` fields. `gpu` takes the fields of the `"gpu"` member of
+ `gpu` fields. A config's `mtf` model shifts samples by its `shadows` and
+ `highlights` as N.I.N.A. does; its `ht` model takes the same fields, and
+ clips and rescales as PixInsight's HistogramTransformation does. `gpu`
+ takes the fields of the `"gpu"` member of
  [`seiza_live_stacker_open_fits`]'s options, such as `{"enabled": false}`,
  and says whether a raw Bayer frame rendered in physical units is
  debayered on the GPU; by default it may be. Array
@@ -2964,6 +3338,84 @@ char *seiza_read_capture_time_json(const char *path, char **error_out);
 char *seiza_read_image_header_json(const char *path, char **error_out);
 
 /*
+ Read the whole FITS or XISF image at `path`, of any size and compression,
+ with its header: XISF when the extension says so, FITS otherwise.
+
+ The samples are those [`seiza_read_image_window`] gives, in physical units
+ and stored row order, but interleaved when there are three channels, as
+ this library's other calls take an image. A raw Bayer mosaic stays one
+ channel. `plane` reads one plane, counted from 0, as a one-channel image;
+ a negative value reads them all. `normalized_full_scale` is as for
+ [`seiza_read_image_window`]: 0 leaves every sample as stored.
+
+ Returns null with `error_out` set when the file cannot be read. Release
+ the result with [`seiza_image_file_free`], and an `error_out` string with
+ [`seiza_string_free`].
+
+ # Safety
+ `path` must be a valid NUL-terminated string. When non-null, `error_out`
+ must point to writable storage for one pointer.
+ */
+SeizaImageFile *seiza_read_image(const char *path,
+                                 int64_t plane,
+                                 float normalized_full_scale,
+                                 char **error_out);
+
+/*
+ The size of an image [`seiza_read_image`] read; zeros for null.
+
+ # Safety
+ `image` must be null or a live [`SeizaImageFile`].
+ */
+SeizaImageFileInfo seiza_image_file_info(const SeizaImageFile *image);
+
+/*
+ The samples of an image [`seiza_read_image`] read, row by row, `width *
+ height * channels` of them, lent until the image is freed. Null for null.
+
+ # Safety
+ `image` must be null or a live [`SeizaImageFile`]. When non-null,
+ `length_out` must point to writable storage for one `size_t`.
+ */
+const float *seiza_image_file_samples(const SeizaImageFile *image, size_t *length_out);
+
+/*
+ The header of an image [`seiza_read_image`] read, as
+ [`seiza_read_image_header_json`] gives it, lent until the image is freed.
+ Null for null.
+
+ # Safety
+ `image` must be null or a live [`SeizaImageFile`].
+ */
+const char *seiza_image_file_header_json(const SeizaImageFile *image);
+
+/*
+ Release an image [`seiza_read_image`] read.
+
+ # Safety
+ `image` must be null or a pointer from [`seiza_read_image`] that has not
+ already been freed.
+ */
+void seiza_image_file_free(SeizaImageFile *image);
+
+/*
+ What the FITS or XISF image at `path` records of its integration, read
+ without decoding its pixels: XISF when the extension says so, FITS
+ otherwise. Returns an owned JSON object with `totalExposureSeconds`,
+ `frames`, `subExposureSeconds`, `filter`, `integrator` and `drizzleScale`,
+ each null or `{"value", "source"}`, where `source` says which card,
+ property or line it came from, and `notes`, an array of what to know
+ before relying on them. Every integrator records these its own way, and
+ what cannot be told is null. Free the result, or an `error_out` string,
+ with [`seiza_string_free`].
+
+ # Safety
+ `path` must be a valid NUL-terminated string. When non-null, `error_out`
+ must point to writable storage for one pointer.
+ */
+char *seiza_read_master_info_json(const char *path, char **error_out);
+
+/*
  Read the samples of the rectangle at (`x`, `y`), `width` × `height`
  pixels, of every plane of the FITS or XISF image at `path`, without
  decoding the rest of it: XISF when the extension says so, FITS
@@ -2989,9 +3441,9 @@ char *seiza_read_image_header_json(const char *path, char **error_out);
  rectangle is clipped to the image, and a side longer than 1024 is
  refused. Returns false with `error_out` set when the file cannot be read,
  when its samples cannot be reached without decoding it all (a compressed,
- CIELab or complex XISF image), or when `values` is too short; in that
- last case `window_out` still holds the window, so a caller can size the
- buffer and call again.
+ CIELab or complex XISF image; [`seiza_read_image`] reads the first two),
+ or when `values` is too short; in that last case `window_out` still holds
+ the window, so a caller can size the buffer and call again.
 
  # Safety
  `path` must be a valid NUL-terminated string, `values` must be null or
@@ -3025,6 +3477,142 @@ bool seiza_read_image_window(const char *path,
  `error_out` must point to writable storage for one pointer.
  */
 double seiza_wcs_rotation_degrees(const char *wcs_json, char **error_out);
+
+/*
+ Map `count` pixel coordinates through a WCS to sky positions in one
+ call. `wcs_json` is a WCS as [`seiza_wcs_fits_header_json`] takes it.
+ `pixels` holds `count` pairs `x, y`, counting from 0 with centres on
+ whole numbers; `world_out` receives `count` pairs `ra, dec` in degrees.
+ The two may be the same buffer. Returns false with `error_out` set on an
+ invalid WCS or buffer; free that string with [`seiza_string_free`].
+
+ # Safety
+ `wcs_json` must be a valid NUL-terminated UTF-8 string. Unless `count`
+ is 0, `pixels` must point to `2 * count` readable doubles and
+ `world_out` to `2 * count` writable ones. When non-null, `error_out`
+ must point to writable storage for one pointer.
+ */
+bool seiza_wcs_pixel_to_world(const char *wcs_json,
+                              const double *pixels,
+                              size_t count,
+                              double *world_out,
+                              char **error_out);
+
+/*
+ Map `count` sky positions through a WCS to pixel coordinates in one
+ call, the inverse of [`seiza_wcs_pixel_to_world`]. `world` holds `count`
+ pairs `ra, dec` in degrees; `pixels_out` receives `count` pairs `x, y`,
+ NaN for a position on or behind the tangent-plane horizon. The two may
+ be the same buffer. Returns false with `error_out` set on an invalid
+ WCS or buffer; free that string with [`seiza_string_free`].
+
+ # Safety
+ `wcs_json` must be a valid NUL-terminated UTF-8 string. Unless `count`
+ is 0, `world` must point to `2 * count` readable doubles and
+ `pixels_out` to `2 * count` writable ones. When non-null, `error_out`
+ must point to writable storage for one pointer.
+ */
+bool seiza_wcs_world_to_pixel(const char *wcs_json,
+                              const double *world,
+                              size_t count,
+                              double *pixels_out,
+                              char **error_out);
+
+/*
+ Resample an image solved by `from_wcs_json` onto an `output_width` ×
+ `output_height` grid solved by `to_wcs_json`, as
+ `seiza_stacking::reproject` does: each output pixel's sky position
+ comes from the output WCS and its source pixel from the source WCS,
+ SIP included on both sides, so the two may differ in scale, rotation,
+ parity and distortion. For a north-up grid, give the output WCS a
+ rotation of 0. Both WCSs are as [`seiza_wcs_fits_header_json`] takes
+ them.
+
+ `samples` holds `width * height * channels` interleaved floats (1 or 3
+ channels), rows in stored order; a non-finite sample counts as
+ missing. `options_json`, when non-null, is `{"interpolation":
+ "bilinear" | "lanczos3", "antialias": bool}`: with `antialias` (the
+ default) an output coarser than the source averages
+ `ceil(output scale / source scale)` samples a side per pixel, up to 16,
+ rather than aliasing.
+
+ `image_out` receives `output_width * output_height * channels` floats,
+ NaN where nothing of the source lands, and `coverage_out`, when
+ non-null, `output_width * output_height` floats: the share of each
+ pixel's samples that landed on finite source samples. Returns false
+ with `error_out` set on invalid input; free that string with
+ [`seiza_string_free`].
+
+ # Safety
+ `samples` must point to `length` readable floats, and `image_out` to
+ `image_length` writable ones. A non-null `coverage_out` must point to
+ `coverage_length` writable floats. Both WCS arguments, and a non-null
+ `options_json`, must be valid NUL-terminated UTF-8 strings. When
+ non-null, `error_out` must point to writable storage for one pointer.
+ */
+bool seiza_reproject(const float *samples,
+                     size_t length,
+                     size_t width,
+                     size_t height,
+                     size_t channels,
+                     const char *from_wcs_json,
+                     const char *to_wcs_json,
+                     size_t output_width,
+                     size_t output_height,
+                     const char *options_json,
+                     float *image_out,
+                     size_t image_length,
+                     float *coverage_out,
+                     size_t coverage_length,
+                     char **error_out);
+
+/*
+ Resample an image onto an `output_width` × `output_height` grid through
+ an affine transform, as `seiza_stacking::resample_affine` does: a turn,
+ a flip, a shift, a scale or any mix of them. It suits a picture that has
+ been stretched, in 0 to 1 or with highlights above 1, as well as linear
+ data: it measures no noise and compares no sample with zero.
+
+ `samples` holds `width * height * channels` interleaved floats (1 or 3
+ channels). `transform_json` is `{"matrix": [[a, b], [c, d]],
+ "translationX": tx, "translationY": ty}`, as
+ [`seiza_wcs_transform_json`] takes it: a source pixel `(x, y)` lands at
+ `(a x + b y + tx, c x + d y + ty)` on the output, pixels counting from 0
+ with their centres on whole numbers.
+
+ `options_json`, when non-null, is `{"interpolation": "lanczos3" |
+ "bilinear", "fill": number}`. Lanczos-3, the default, reads the 6 × 6
+ nearest samples and limits the result to their range, so it leaves no
+ dark ring beside a bright star; where one of them is not finite it reads
+ the four nearest bilinearly. An output pixel whose centre lands on a
+ source pixel's centre takes that sample unchanged, so a quarter turn or
+ a flip keeps every sample. `fill` is the value of an output pixel whose
+ centre lies outside the source, NaN when it is absent or null. A sample
+ whose source samples are not finite is NaN whatever `fill` is.
+
+ `image_out` receives `output_width * output_height * channels` floats.
+ It runs on the CPU. Returns false with `error_out` set on invalid input,
+ such as a transform that cannot be inverted; free that string with
+ [`seiza_string_free`].
+
+ # Safety
+ `samples` must point to `length` readable floats, and `image_out` to
+ `image_length` writable ones. `transform_json`, and a non-null
+ `options_json`, must be valid NUL-terminated UTF-8 strings. When
+ non-null, `error_out` must point to writable storage for one pointer.
+ */
+bool seiza_resample_affine(const float *samples,
+                           size_t length,
+                           size_t width,
+                           size_t height,
+                           size_t channels,
+                           const char *transform_json,
+                           size_t output_width,
+                           size_t output_height,
+                           const char *options_json,
+                           float *image_out,
+                           size_t image_length,
+                           char **error_out);
 
 /*
  A WCS as FITS header cards. `wcs_json` is a WCS as
@@ -3376,6 +3964,61 @@ char *seiza_stars_detect_luma_u16_json(const uint16_t *data,
 char *seiza_stars_detect_path_json(const char *path, const char *options_json, char **error_out);
 
 /*
+ Measure sensor tilt and field curvature over many frames of one sensor.
+
+ A single frame's tilt carries that frame's seeing, guiding and wind. This
+ analyses each frame as [`seiza_stars_detect_luma_u16_json`] does, then
+ combines them: each grid cell's (and triangle sector's) HFR is divided by
+ its frame's own median HFR, so focus drift and changing seeing cancel,
+ and those ratios are combined by median over the frames. Elongation
+ directions pool every star of every frame.
+
+ `request_json` is
+ `{"frames": [{"width", "height", "stars": [{"x", "y", "hfr",
+ "eccentricity"?, "theta"?}]}], "triangleAngleDegrees"?}`. Other fields
+ of a frame or star are ignored, so each frame may be a
+ `seiza_stars_detect_*_json` response passed back unchanged. Every frame
+ must have the first frame's size: the frames need not be registered, but
+ they must come from one sensor at one binning. A cell or sector counts in
+ a frame only with at least 3 stars there.
+
+ The returned schema-1 JSON has `width`, `height`, `medianFrameHfr` (the
+ median over frames of each frame's median cell HFR), and:
+ - `cells`: nine cells, row by row, each with `starCount` over all frames,
+   `relativeHfr` (`median`, `lowerQuartile`, `upperQuartile`,
+   `frameCount` of the cell's HFR over its frame's), `medianHfr`
+   (`relativeHfr.median * medianFrameHfr`), and the pooled
+   `medianEccentricity`, `meanTheta` and `thetaCoherence`.
+ - `summary`: the parallelogram verdict, shaped as the detection
+   response's `tilt`, over the cells' `medianHfr`.
+ - `frameTiltPercent` and `frameCurvaturePercent`: the spread of the
+   frames' own verdicts; `worstCornerFrameCount`: frames whose own worst
+   corner is `summary.worstCorner`.
+ - `frames`: each frame's `starCount`, `summary` and `triangle`.
+ - `triangle`, when `triangleAngleDegrees` was given: `summary` (shaped as
+   the detection response's `triangleTilt`, combined over the frames whose
+   own triangle was ready), `readyFrameCount`, `sectorRelativeHfr`,
+   `frameTiltPercent` and `worstSectorFrameCount`.
+ - `focalPlane`, when all nine cells have a `relativeHfr`: the cells split
+   into a tilted plane and a radial bowl, `constant + tiltX·u + tiltY·v +
+   radial·(u² + v²)`, with `(u, v)` a pixel's offset from the sensor's
+   middle over the middle-to-corner distance (`u` right, `v` down).
+   `tiltPercent` is the plane's change across the whole diagonal and
+   `tiltAngleDegrees` the direction it softens toward (0 up, clockwise);
+   `radialPercent` is the bowl at a corner, an upper bound on a backfocus
+   error. `tiltRSquared`, `radialRSquared` and `rSquared` are the shares of
+   the cells' variation the plane, the bowl and both explain. Each cell
+   also has `elongationFromRadialDegrees`, 0 when its stars stretch toward
+   the middle and 90 when around it.
+
+ # Safety
+
+ `request_json` must be a NUL-terminated UTF-8 string. `error_out` must be
+ null or point to writable storage for one pointer.
+ */
+char *seiza_stars_tilt_frames_json(const char *request_json, char **error_out);
+
+/*
  The pixel scale, in arcseconds per pixel, of a camera with pixels
  `pixel_size_um` micrometres across (binning included) behind a
  telescope of focal length `focal_length_mm` millimetres; NaN unless
@@ -3535,6 +4178,33 @@ char *seiza_rc_astro_process_file_json(const char *request_json,
                                        char **error_out);
 
 /*
+ Run one RC-Astro tool on many image files in one start of the CLI, which
+ loads the tool's model once for all of them: far quicker than one
+ [`seiza_rc_astro_process_file_json`] per file when there are many small
+ images. Each output goes into `outputDirectory` as
+ `<input stem>-<tool>.<input extension>`, with its sidecars beside it.
+ Two inputs with the same file stem, a name holding `*` or `?`, and an
+ output that would overwrite an input are refused before the CLI starts;
+ an input the CLI wrote nothing for fails the call. The response's `runs`
+ follow the request's `inputs`. `progress` and `cancel` work as for
+ [`seiza_rc_astro_process_file_json`], with progress over the whole
+ batch. Returns a string released with [`seiza_string_free`], or null
+ with `error_out` set.
+
+ # Safety
+
+ `request_json` must be a NUL-terminated UTF-8 string. `cancel` must be
+ null or a live [`SeizaCancelSignal`] retained until this call returns.
+ `context` is passed through untouched to `progress`. When non-null,
+ `error_out` must point to writable storage for one pointer.
+ */
+char *seiza_rc_astro_process_files_json(const char *request_json,
+                                        const SeizaCancelSignal *cancel,
+                                        SeizaRcAstroProgressCallback progress,
+                                        void *context,
+                                        char **error_out);
+
+/*
  The path of the PixInsight executable in its standard install location,
  or on `PATH`, as a string released with [`seiza_string_free`]. Returns
  null with `error_out` untouched when PixInsight is not installed:
@@ -3567,8 +4237,10 @@ char *seiza_pixinsight_ml_denoise_model_json(const char *model_path, char **erro
  extension) and `model` (the `.xmlm` file), and optionally `amount`,
  `overlapPercent`, `precision` ("fast" or "high"), `localSupport`
  (`clipLow`, `background`, `smoothness`), `timeoutSeconds` and the
- PixInsight `executable`. An image on 0 to 1 keeps its scale; any other
- is mapped from 16-bit counts or its span, whichever is larger, and back.
+ PixInsight `executable`. An image on 0 to 1 (none below -1, at most one
+ sample in a thousand above 1, which go out at 1) keeps its scale; any
+ other is mapped from 16-bit counts or its span, whichever is larger, and
+ back.
  Samples that are not finite come back unchanged. The output holds
  32-bit floats on the input's scale with the input's headers. PixInsight
  reports no progress; `cancel` stops the run within a quarter of a second
@@ -4289,6 +4961,45 @@ char *seiza_reblur_consistency_json(const SeizaRemainingKernel *kernel,
                                     char **error_out);
 
 /*
+ Split a linear one-shot-color stack, interleaved RGB, into its red, green
+ and blue planes as three mono images. An uncovered sample stays uncovered
+ in its own plane. Errors leave the outputs unchanged.
+
+ # Safety
+ rgb addresses width*height*3 readable floats; red, green and blue each
+ address width*height writable floats. error_out, if non-null, is writable.
+ */
+bool seiza_color_split_rgb(const float *rgb,
+                           size_t width,
+                           size_t height,
+                           float *red,
+                           float *green,
+                           float *blue,
+                           char **error_out);
+
+/*
+ Separate the emission lines a dual-band filter passes from a linear
+ one-shot-color stack, interleaved RGB. Request JSON contains `responses`,
+ one to three objects with `red`, `green` and `blue` shares, and optionally
+ `noise` and `sky`, each three numbers for the red, green and blue planes;
+ without them each is measured from the stack. `lines` receives one mono
+ image per response, plane after plane in the order of `responses`. Returns
+ a JSON report with weights, noise, sky, lineSky and lineNoise; free it with
+ seiza_string_free. Errors return null and leave `lines` unchanged.
+
+ # Safety
+ rgb addresses width*height*3 readable floats; lines addresses
+ width*height*response-count writable floats. request_json is
+ NUL-terminated UTF-8 and error_out, if non-null, is writable.
+ */
+char *seiza_color_unmix_lines_json(const float *rgb,
+                                   size_t width,
+                                   size_t height,
+                                   const char *request_json,
+                                   float *lines,
+                                   char **error_out);
+
+/*
  Measure a circular aperture at each supplied position on one linear mono
  plane. Request JSON is {"positions": [[x, y], ...], "options": {"geometry":
  {"apertureRadius", "annulusInner", "annulusOuter"}, "saturation"?, "gain"?}}.
@@ -4789,6 +5500,70 @@ char *seiza_dust_match_features_json(const char *earlier_json,
                                      char **error_out);
 
 /*
+ Write `width` by `height` pixels of red, green and blue interleaved, on
+ their display curve from 0 to 1, as an 8-bit JPEG at `path`. `quality`
+ is from 1 (smallest file) to 100. `profile`, `profile_length` bytes of
+ an ICC profile of the samples' space, is embedded; pass null for none,
+ and a reader takes the file to be sRGB. A sample outside 0 to 1 is held
+ to it. The file is written atomically.
+
+ # Safety
+ `path` must be a NUL-terminated UTF-8 string, and `rgb` must point to
+ `width * height * 3` readable floats. When non-null, `profile` must
+ point to `profile_length` readable bytes, and `error_out` to writable
+ storage for one pointer.
+ */
+bool seiza_save_jpeg(const char *path,
+                     size_t width,
+                     size_t height,
+                     const float *rgb,
+                     uint8_t quality,
+                     const uint8_t *profile_bytes,
+                     size_t profile_length,
+                     char **error_out);
+
+/*
+ Write an HDR picture as a JPEG with a gain map at `path`: `width` by
+ `height` pixels of linear red, green and blue interleaved, where 1 is
+ SDR white. The file holds an SDR rendition, which every reader shows,
+ and a gray gain map, with which an HDR reader shows the picture's
+ highlights above SDR white. `quality` and `map_quality`, each from 1 to
+ 100, encode the rendition and the map. `profile` is the ICC profile of
+ the samples' primaries on the sRGB curve, or null for sRGB. On success
+ `headroom_stops_out`, when non-null, receives the headroom in stops a
+ display needs to show the picture in full. The file is written
+ atomically.
+
+ # Safety
+ `path` must be a NUL-terminated UTF-8 string, and `hdr` must point to
+ `width * height * 3` readable floats. When non-null, `profile` must
+ point to `profile_length` readable bytes, `headroom_stops_out` to one
+ writable float, and `error_out` to writable storage for one pointer.
+ */
+bool seiza_save_gain_map_jpeg(const char *path,
+                              size_t width,
+                              size_t height,
+                              const float *hdr,
+                              uint8_t quality,
+                              uint8_t map_quality,
+                              const uint8_t *profile_bytes,
+                              size_t profile_length,
+                              float *headroom_stops_out,
+                              char **error_out);
+
+/*
+ The sRGB curve's signal for linear light. Light outside 0 to 1 is held
+ to it.
+ */
+float seiza_srgb_encode(float linear);
+
+/*
+ The linear light of an sRGB signal. A signal outside 0 to 1 is held to
+ it.
+ */
+float seiza_srgb_decode(float signal);
+
+/*
  Measure cached master/source images without file I/O, using the same core
  algorithm as seiza_master_flat_stability_json. Nullable options_json is
  camelCase FlatStabilityImageOptions: inputs (aligned exposureSeconds, bayer,
@@ -5173,6 +5948,128 @@ void seiza_denoised_free(SeizaDenoised *denoised);
 void seiza_noise_model_free(SeizaNoiseModel *model);
 
 /*
+ Open a sharpening model.
+
+ `model` names an installed model or a bundle's directory; null means the one
+ installed sharpening model. `options_json` is as [`seiza_noise_model_open`]
+ takes it. Release the result with [`seiza_sharpen_model_free`].
+
+ # Safety
+ `model` and `options_json` must be null or NUL-terminated strings. When
+ non-null, `error_out` must point to writable storage for one pointer.
+ */
+SeizaSharpenModel *seiza_sharpen_model_open(const char *model,
+                                            const char *options_json,
+                                            char **error_out);
+
+/*
+ The backend an open sharpening model's body runs on, as a string the caller
+ frees with `seiza_string_free`.
+
+ # Safety
+ `model` must be a live [`SeizaSharpenModel`]. When non-null, `error_out`
+ must point to writable storage for one pointer.
+ */
+char *seiza_sharpen_model_backend(const SeizaSharpenModel *model, char **error_out);
+
+/*
+ The side of the tiles an open sharpening model runs.
+
+ # Safety
+ `model` must be null or a live [`SeizaSharpenModel`].
+ */
+size_t seiza_sharpen_model_tile(const SeizaSharpenModel *model);
+
+/*
+ Sharpen an image, which is all the model needs: a linear stack from any
+ stacker, NaN where nothing covers a pixel. Its PSF and how that changes over
+ the field, its point sources and its noise are measured from it. Samples are
+ row-major with channels interleaved, and each channel is measured and run
+ alone. The sharpened image is written to `out`, laid out as `data` is.
+
+ `options_json` may be null, or hold `stars`, the share of its width every
+ star is brought to, `rest`, the share asked of everything that is not a
+ star, `rolloff`, how hard the finest part of the change is held back
+ where it lies under the noise, and `holdNoise`, how hard its broad part,
+ between 4 and 16 px, is held back where it lies under that band's share of
+ the noise. A share is above 0 and at most 1, which
+ leaves things as they are; left out, it is the model's own. No star is asked
+ to be narrower than the model's floor. Where the model's card has a scaled
+ pass, an image whose stars are far wider than the model was trained on is
+ also sharpened binned, toward the width the card names, and the two runs
+ are put together by scale: `binnedRest` is the share asked of everything
+ that is not a star there (left out, the card's), and `fullSizeOnly`, true,
+ keeps a run at full size.
+
+ Returns what ran, as JSON the caller frees with `seiza_string_free`:
+ `model`, `sha256` (the body graph's), `cardSha256`, `backend`, `precision`,
+ `tile`, `stars`, `rest`, `rolloff`, `holdNoise`, `binnedRest` (null where the card has
+ no scaled pass or the run was held to full size), `fullSizeOnly`, and
+ `channels`, each with its `background`, `noise`, `psfRows` and
+ `psfColumns` (the nodes its PSF field was sampled at), `psfStars`,
+ `psfGlobal` (too few stars left one PSF for the whole image), `psfWidthPx`,
+ `points` and `binned`, how many pixels a side it was also sharpened binned
+ by (1: not at all). A host keys cached results on `cardSha256`, `backend`,
+ `precision`, `stars`, `rest`, `rolloff`, `holdNoise`, `binnedRest`, `fullSizeOnly` and
+ [`seiza_model_output_version`]. An image with too few stars to measure a
+ PSF from is refused, and so is an `out` that overlaps `data`. Where only
+ the binned image has too few, the channel is sharpened at full size alone.
+
+ # Safety
+ `model` must be a live [`SeizaSharpenModel`] no other thread is using,
+ `data` must point to `data_length` floats and `out` to `out_length` writable
+ floats, and the two must not overlap. `options_json` must be null or a
+ NUL-terminated string. `progress` may be null, and is passed `context`.
+ `cancel` must be null or a live [`SeizaCancelSignal`] retained until this
+ call returns. When non-null, `error_out` must point to writable storage for
+ one pointer.
+ */
+char *seiza_sharpen_model_sharpen(SeizaSharpenModel *model,
+                                  const float *data,
+                                  size_t data_length,
+                                  size_t width,
+                                  size_t height,
+                                  size_t channels,
+                                  const char *options_json,
+                                  float *out,
+                                  size_t out_length,
+                                  SeizaModelProgressCallback progress,
+                                  const SeizaCancelSignal *cancel,
+                                  void *context,
+                                  char **error_out);
+
+/*
+ Sharpen a full linear FITS or XISF file and write the result as linear
+ 32-bit FITS, with the input's geometry and cards that say what ran.
+ `options_json` and the report returned, which the caller frees with
+ `seiza_string_free`, are as [`seiza_sharpen_model_sharpen`] takes and gives
+ them.
+
+ # Safety
+ `model` must be a live [`SeizaSharpenModel`] no other thread is using.
+ `input` and `output` must be NUL-terminated paths, and `options_json` null
+ or a NUL-terminated string. `progress`, `cancel`, `context` and `error_out`
+ follow [`seiza_sharpen_model_sharpen`].
+ */
+char *seiza_sharpen_model_sharpen_file(SeizaSharpenModel *model,
+                                       const char *input,
+                                       const char *output,
+                                       const char *options_json,
+                                       SeizaModelProgressCallback progress,
+                                       const SeizaCancelSignal *cancel,
+                                       void *context,
+                                       char **error_out);
+
+/*
+ Release an open sharpening model.
+
+ # Safety
+ `model` must be null or a pointer from [`seiza_sharpen_model_open`] that has
+ not already been freed.
+ */
+void seiza_sharpen_model_free(SeizaSharpenModel *model);
+
+/*
  Which ONNX Runtime this process loaded and which backends run here, as JSON
  the caller frees with `seiza_string_free`: `runtime`, with its `path` and
  `version`, or null when no library was found; and `backends`, each with
@@ -5188,9 +6085,16 @@ char *seiza_model_backends_json(const char *options_json, char **error_out);
 
 /*
  The installed models, as a JSON array the caller frees with
- `seiza_string_free`, each with `name`, `path`, `task`, `cardSha256`,
- `noiseMap`, `holes` (as [`seiza_denoised_report_json`] gives them) and
- `precisions`. `store` may be null for the default store.
+ `seiza_string_free`, each with `name`, `path`, `task` (`denoise` or
+ `sharpen`), `cardSha256`, `noiseMap`, `holes` (as
+ [`seiza_denoised_report_json`] gives them), `sharpen` and `precisions`.
+ `sharpen` is null for a noise model; for a sharpening model it holds
+ `stars` and `rest`, the shares a run takes when told none, `floorPx`, the
+ narrowest in pixels a star is asked to be, `sharpest`, the sharpest share
+ the model was trained to be asked for, and, for a card with a scaled pass,
+ `scaledPx`, the stars' width an image is binned toward, and `binnedRest`,
+ the share asked of the rest there when told none (both null without one).
+ `store` may be null for the default store.
 
  # Safety
  `store` must be null or a NUL-terminated string. When non-null, `error_out`
@@ -5274,8 +6178,11 @@ char *seiza_model_download_json(const char *name,
                                 char **error_out);
 
 /*
- Check a model's graphs against its card. `model` is as for
- [`seiza_noise_model_open`]; `store` may be null for the default store.
+ Check models' graphs, and a sharpening model's encoder, against their
+ cards. `model` names an installed model or a bundle's directory; null
+ checks every installed model, noise and sharpening alike, and is true when
+ none is installed. The first that does not match is the error. `store` may
+ be null for the default store.
 
  # Safety
  `model` and `store` must be null or NUL-terminated strings. When non-null,
