@@ -1,6 +1,6 @@
 # In-app updates with Sparkle
 
-Seiza for Mac uses Sparkle 2.9.6 for signed in-app updates. The app can check
+Seiza Desktop for Mac uses Sparkle 2.9.6 for signed in-app updates. The app can check
 for a release on demand, check on a user-controlled schedule, and download and
 install an update in place.
 

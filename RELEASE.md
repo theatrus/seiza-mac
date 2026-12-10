@@ -1,4 +1,4 @@
-# Releasing Seiza for Mac
+# Releasing Seiza Desktop for Mac
 
 This is the operational checklist for a production release. Credential setup,
 the protected `signing` environment, and the Quick Look signing model are
@@ -115,7 +115,7 @@ Create an annotated tag on the verified `main` commit:
 version=0.10.2
 test "$(git branch --show-current)" = main
 test -z "$(git status --short)"
-git tag -a "v${version}" -m "Seiza for Mac ${version}"
+git tag -a "v${version}" -m "Seiza Desktop for Mac ${version}"
 git push origin "v${version}"
 ```
 

@@ -1,4 +1,4 @@
-# Releasing Seiza for Mac
+# Releasing Seiza Desktop for Mac
 
 This document covers signing credentials and workflow security. Follow the
 operational checklist in [`RELEASE.md`](../RELEASE.md) for every release,
@@ -155,7 +155,7 @@ tag with the same marketing version:
 
 ```sh
 version=0.10.2
-git tag -a "v${version}" -m "Seiza for Mac ${version}"
+git tag -a "v${version}" -m "Seiza Desktop for Mac ${version}"
 git push origin "v${version}"
 ```
 
