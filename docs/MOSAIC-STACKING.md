@@ -99,7 +99,7 @@ introduced.
 
 ## Use GPU for stacking
 
-**Seiza → Settings → Stacking performance → Use GPU for stacking** persists
+**Seiza Desktop → Settings → Stacking performance → Use GPU for stacking** persists
 across application restarts and defaults to on. Automatic mode uses available
 native GPU operations, with CPU fallback for small frames and unsupported
 operations. Turning it off sends `gpu.enabled=false` for new directory and live

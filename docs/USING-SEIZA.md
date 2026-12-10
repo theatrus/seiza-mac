@@ -316,7 +316,7 @@ it leaves the source image unchanged.
 
 ![A solved North America and Pelican Nebula frame with catalog-colored outlines, named stars, WCS grid, histograms, and solve quality](images/seiza-solved-overlays.png)
 
-Solving requires a local Seiza catalog directory. Open **Seiza > Settings**,
+Solving requires a local Seiza catalog directory. Open **Seiza Desktop > Settings**,
 choose the standard package, and use **Download and Install Catalogs**. Setup
 reports manifest, download, verification, installation, and completion
 progress. Settings also reports the status and path of the star catalog, blind

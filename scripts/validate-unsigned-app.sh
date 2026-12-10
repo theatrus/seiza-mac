@@ -12,6 +12,7 @@ quicklook_path="$plugins_path/SeizaQuickLook.appex"
 thumbnail_path="$plugins_path/SeizaThumbnail.appex"
 sparkle_path="$app_path/Contents/Frameworks/Sparkle.framework"
 
+test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleDisplayName' "$app_path/Contents/Info.plist")" = "Seiza Desktop"
 test -d "$plugins_path"
 test -d "$quicklook_path"
 test -d "$thumbnail_path"

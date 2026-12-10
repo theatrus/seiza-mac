@@ -383,7 +383,7 @@ struct ParallaxWorkspace: View {
             }
         }
         DisclosureGroup("Catalogues and solving") {
-            Text(CatalogAccess.displayPath.isEmpty ? "Choose a catalogue directory in Seiza Settings to enable solving and tour generation." : CatalogAccess.displayPath)
+            Text(CatalogAccess.displayPath.isEmpty ? "Choose a catalogue directory in Seiza Desktop Settings to enable solving and tour generation." : CatalogAccess.displayPath)
                 .font(.caption).textSelection(.enabled)
             inputPicker(.objects); inputPicker(.objectDistances); inputPicker(.starDistances)
             TextField("Minimum scale (arcsec/px)", value: compositionBinding(\.scene.minimumScaleArcsecPerPixel), format: .number)

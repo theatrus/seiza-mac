@@ -7,7 +7,7 @@ struct SeizaApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup("Seiza Desktop") {
             WelcomeView(
                 openPanel: {
                     appDelegate.openDocument(nil)
@@ -37,7 +37,7 @@ struct SeizaApp: App {
                 .keyboardShortcut("z", modifiers: [.command, .shift])
             }
             CommandGroup(replacing: .appInfo) {
-                Button("About Seiza") {
+                Button("About Seiza Desktop") {
                     appDelegate.showAboutPanel(nil)
                 }
                 Divider()
@@ -167,7 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 self.documentWindows.values.compactMap { $0.controller?.window }
             )
             self.welcomeWindow = NSApp.windows.first {
-                $0.title == "Seiza" && !documentWindows.contains($0)
+                $0.title == "Seiza Desktop" && !documentWindows.contains($0)
             }
             if !self.documentWindows.isEmpty {
                 self.closeWelcomeWindow()

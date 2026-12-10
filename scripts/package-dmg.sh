@@ -38,7 +38,7 @@ payload_kib=$(( (payload_bytes + 1023) / 1024 ))
 image_kib=$(( payload_kib + (payload_kib + 3) / 4 + 65536 ))
 hdiutil create \
   -size "${image_kib}k" \
-  -volname "Seiza $version" \
+  -volname "Seiza Desktop $version" \
   -srcfolder "$staging_directory" \
   -format UDZO \
   -ov \

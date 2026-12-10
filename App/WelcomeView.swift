@@ -22,9 +22,9 @@ struct WelcomeView: View {
             .frame(width: 92, height: 92)
             .shadow(color: .black.opacity(0.18), radius: 12, y: 5)
             .accessibilityHidden(true)
-            Text("Seiza")
+            Text("Seiza Desktop")
                 .font(.system(size: 34, weight: .semibold, design: .rounded))
-            Text("A fast native home for astronomy images")
+            Text("Browse, stack and plate-solve astronomy images")
                 .font(.title3)
                 .foregroundStyle(.secondary)
             Button("Open…") {
