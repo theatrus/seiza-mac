@@ -21,6 +21,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          # Self-hosted: keep target/ from earlier jobs (the runner's cleanup removes everything else).
+          clean: ${{ runner.environment == 'github-hosted' }}
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@1.99.1
@@ -30,6 +32,8 @@ jobs:
 
       - name: Restore Rust build cache
         uses: Swatinem/rust-cache@v2
+        # The self-hosted VM keeps target/ itself; GitHub's cache would only overwrite it.
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: seiza-mac
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
