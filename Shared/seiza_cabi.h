@@ -119,6 +119,23 @@
 #define SEIZA_SNR_MAX_CHANNELS 3
 
 /*
+ The largest drizzle `scale` a request accepts.
+ */
+#define SEIZA_DRIZZLE_MAX_SCALE 4
+
+/*
+ The drop size a drizzle gives a monochrome frame when the request has no
+ `dropShrink`.
+ */
+#define SEIZA_DRIZZLE_MONOCHROME_DROP_SHRINK 0.9
+
+/*
+ The drop size a drizzle gives a Bayer frame when the request has no
+ `dropShrink`.
+ */
+#define SEIZA_DRIZZLE_BAYER_DROP_SHRINK 1.0
+
+/*
  Which numeric fields of a [`SeizaFrameSignature`] were actually recorded.
 
  A cleared bit means "not recorded", which is not the same as zero: a camera
@@ -973,6 +990,46 @@ bool seiza_color_screen_rgb_star_layer(float *nebula,
                                        char **error_out);
 
 /*
+ Puts a comet over its star field: the starless image of a stack made on
+ the comet, plus the stars of a stack made on the stars, all linear and on
+ one grid. `star_layer` holds the stars and nothing else: the star stack
+ less its starless image, which StarXTerminator writes as its stars image
+ for a linear input.
+
+ Within `head_radius` pixels of the nucleus (`nucleus_x`, `nucleus_y`) the
+ comet stack's own pixels stand in for the starless ones, where a star
+ removal tool takes parts of the coma for stars. Within `path_radius` of
+ the line through `path`, `path_points` pairs of x and y giving where the
+ nucleus lay among the stars while the frames were taken, the star layer
+ is left out, since it holds pieces of the smeared comet there. Each
+ eases over half its radius again. `path` may be null when `path_points`
+ is 0.
+
+ `channels` is 1 or 3. Returns `false` and sets `error_out` on error,
+ leaving `output` unchanged. `output` may alias an input.
+
+ # Safety
+ The image buffers address `width * height * channels` floats; the inputs
+ are readable and `output` writable. `path` must point to `2 *
+ path_points` readable doubles unless `path_points` is 0. When non-null,
+ `error_out` must point to writable storage for one pointer.
+ */
+bool seiza_color_compose_comet(const float *comet,
+                               const float *comet_starless,
+                               const float *star_layer,
+                               float *output,
+                               size_t width,
+                               size_t height,
+                               size_t channels,
+                               double nucleus_x,
+                               double nucleus_y,
+                               const double *path,
+                               size_t path_points,
+                               double head_radius,
+                               double path_radius,
+                               char **error_out);
+
+/*
  Fits a compact background model to interleaved linear `float` samples.
 
  `channels` must be one or three and `data_length` must equal
@@ -1492,9 +1549,10 @@ char *seiza_wcs_transform_json(const char *wcs_json, const char *transform_json,
 
 /*
  Choose a reference from an ordered JSON array of FITS or XISF path strings.
- Uses the native stacking reference scorer: among frames with nearly the
- best star quality, choose the flattest background. This only reads inputs;
- it does not calibrate, register, stack, or modify them.
+ Uses the native stacking reference scorer: among the frames that hold
+ the batch's stars, and of those the ones with nearly the best star
+ quality, choose the flattest background. This only reads inputs; it does
+ not calibrate, register, stack, or modify them.
 
  Returns owned schema-1 JSON with `referenceIndex` (zero-based),
  `referencePath` (exactly the input string at that index), `ranking` (the
@@ -1562,6 +1620,9 @@ char *seiza_stack_select_frames_json(const char *request_json, char **error_out)
  Learn a sensor's hot and dead pixels from its lights, as the CLI's
  `--defects` does, for lights with no master dark to subtract them.
 
+ For per-light calibration, include `sessions` and `assignments` in
+ `options_json` using the expanding-session opener’s JSON format, and
+ leave the shared masters empty. Each light is screened after its recipe.
  `paths_json` is a JSON array of FITS or XISF light paths. Up to
  `maximum_frames` of them, evenly spaced, are read and calibrated with the
  optional bias, dark and flat masters (`dark_exposure_seconds` as for
@@ -1573,8 +1634,10 @@ char *seiza_stack_select_frames_json(const char *request_json, char **error_out)
  are `seiza_stacking::DefectDetectionOptions`'s: `"sigma"` (5),
  `"persistence"` (0.6, the fraction of lights), `"maximum_frames"` (16,
  at least 3) and `"gpu"`, as for [`seiza_live_stacker_open_fits`], whose
- `"defects"` screens each light on the GPU. A light that cannot be read or calibrated, or of another
- size than the first, is passed over.
+ `"defects"` screens each light on the GPU. Shared-master detection skips
+ lights it cannot read or calibrate. Session detection returns an error if
+ an assigned sample cannot be read or calibrated with its recipe. Both
+ skip lights whose dimensions differ from the first examined light.
 
  Returns owned schema-1 JSON whose `defects` holds `width`, `height`,
  `frames` (the lights examined) and `pixels`, ascending raw-frame indices
@@ -2210,6 +2273,35 @@ char *seiza_noise_at_scale_json(const float *data,
                                 size_t height,
                                 size_t channels,
                                 size_t block,
+                                char **error_out);
+
+/*
+ Finds the centre of a comet's coma in a linear image, within `radius`
+ pixels of (`near_x`, `near_y`): its nucleus, as nearly as an image shows
+ one. A host marks a comet with it, or checks a comet stack's track.
+
+ `channels` is 1 for mono or 3 for interleaved RGB. The peak is sought
+ under a blur four pixels wide, which keeps a coma and flattens a star, so
+ a star in the coma is passed over unless it outshines the coma several
+ times over.
+
+ Returns owned JSON `{"x", "y"}` in the image's pixels, or `null` when no
+ peak stands above the sky there. Free the result, or an `error_out`
+ string, with [`seiza_string_free`].
+
+ # Safety
+ `image` must point to `length` readable floats, `width * height *
+ channels` of them. When non-null, `error_out` must point to writable
+ storage for one pointer.
+ */
+char *seiza_locate_nucleus_json(const float *image,
+                                size_t length,
+                                size_t width,
+                                size_t height,
+                                size_t channels,
+                                double near_x,
+                                double near_y,
+                                double radius,
                                 char **error_out);
 
 /*
@@ -3710,7 +3802,8 @@ char *seiza_calibration_plan_json(const char *request_json, char **error_out);
  optional fields are `bias`, `dark`, `darkExposureSeconds`,
  `exposureSeconds`, `rejection` (`lowSigma`, `highSigma`),
  `defectSuppression` (`lowSigma`, `highSigma`), `flatStarMasking`,
- `experimentalFlatPreprocessing`, `darkLevelScreening` and `scratchDirectory`.
+ `experimentalFlatPreprocessing`, `darkLevelScreening`, `overscan` and
+ `scratchDirectory`.
  `dark` is a dark-flat when
  building a flat. Defect suppression is accepted only for flats, because a
  dark master must retain the hot pixels it is meant to subtract.
@@ -3733,6 +3826,13 @@ char *seiza_calibration_plan_json(const char *request_json, char **error_out);
  `darkLevelScreening` (darks only) sets aside darks whose level sits more
  than `maxExcessSigma` (default 1) times the quietest dark's pixel noise
  above it, the mark of stray light; they appear in `skippedInputs`.
+ `overscan` trims each raw input of one sensor readout to its optical area
+ and subtracts its overscan level before calibration: `sensorWidth` and
+ `sensorHeight` (the raw frame's size), `image` (the optical area) and
+ `bias` (the overscan regions, empty to trim only), each region
+ `{x, y, width, height}` zero-based in stored rows, and `level`:
+ `frame` (default), `row` or `column`. An input of another size is left as
+ it is; `bias` and `dark` must then be trimmed masters.
  `scratchDirectory`, an existing directory, holds a flat build's temporary
  pixels in place of the system's temporary directory; bias and dark
  builds need none.
@@ -4532,6 +4632,50 @@ SeizaStackSnapshot *seiza_stack_integrate_registered_json(const char *request_js
                                                           char **error_out);
 
 /*
+ [`seiza_stack_integrate_registered_json`], also drizzling every input
+ onto a grid `scale` (1 to 4) times finer than the inputs', as
+ [`seiza_live_stacker_reintegrate_drizzled`] does for a live stack: for a
+ host that registers and calibrates frames itself.
+
+ `request_json` holds what [`seiza_stack_integrate_registered_json`]
+ takes and, for each input, in the same order, `sources`, the path of the same frame
+ calibrated but neither debayered nor resampled, and `mappings`, the
+ mapping from that source onto the inputs' grid, with the normalization
+ the input was given, in the core's versioned form (a pushed frame's
+ `diagnostics.mapping`, or [`seiza_live_stacker_reference_mapping_json`]
+ for the reference). Optional `scale` is
+ 1 by default, and optional `dropShrink`, each drop's side in source
+ pixels, defaults to 0.9 for monochrome and 1.0 for Bayer sources. After
+ the integration each source is read once more and its pixels, shrunk to
+ drops, carried through its mapping and spread over the output pixels they
+ overlap. A pixel whose registered sample the integration rejected is
+ left out, and each is normalized and weighted as its sample was. A Bayer
+ source drops each photosite into its own colour. With `mosaicPanels`
+ each pixel also takes the background correction and seam blending its
+ registered sample took.
+
+ Returns the drizzled result, and stores the integration in
+ `*snapshot_out` when that is non-null; free each with its own `_free`
+ function. `report_out`, `cancel`, `progress` and `context` work as for
+ [`seiza_stack_integrate_registered_json`]; pass 2's input indices are
+ spread over the bands and the drizzle. The drizzle adds about eight
+ bytes per output sample to the integration's memory, and a quarter of a
+ byte per sample per input for the rejections it follows. On failure the
+ result, snapshot and report are null and `error_out` says why.
+
+ # Safety
+ As for [`seiza_stack_integrate_registered_json`]. When non-null,
+ `snapshot_out` must point to writable storage for one pointer.
+ */
+SeizaDrizzleResult *seiza_stack_integrate_and_drizzle_registered_json(const char *request_json,
+                                                                      const SeizaCancelSignal *cancel,
+                                                                      SeizaStackReintegrateProgressCallback progress,
+                                                                      void *context,
+                                                                      SeizaStackSnapshot **snapshot_out,
+                                                                      char **report_out,
+                                                                      char **error_out);
+
+/*
  Choose one background surface for the channels of one image that were
  fitted one at a time.
 
@@ -4716,10 +4860,13 @@ char *seiza_continuum_measure_fit_json(const float *data,
                                        char **error_out);
 
 /*
- Measure with producer-derived clipping masks. Like seiza_continuum_measure_fit_json,
- with one planar byte mask per input (NB then references). Zero is usable,
- one is clipped. Each source declares clippingRevision; saturation may be omitted.
- Returns the same fitted/skipped JSON and never changes either input buffer.
+ Measure with clipping masks. Like seiza_continuum_measure_fit_json, with
+ one planar byte mask per input (NB then references). Zero is usable, one
+ is clipped. Seiza reads the mask of each source that declares
+ clippingRevision, and ignores the planes of the others; a source with a
+ mask may omit saturation. A source whose mask was measured from the
+ finished stack declares clippingOrigin "measured". Returns the same
+ fitted/skipped JSON and never changes either input buffer.
 
  # Safety
  data points to width*height*planes floats and clipping_masks to the same
@@ -4733,6 +4880,22 @@ char *seiza_continuum_measure_masked_fit_json(const float *data,
                                               const uint8_t *clipping_masks,
                                               const char *request_json,
                                               char **error_out);
+
+/*
+ The raw saturation level a frame's FITS headers declare, and what gave
+ it: `SATURATE`, `SATLEVEL`, or else the largest value the frame's
+ integer encoding (`BITPIX`, `BSCALE`, `BZERO`) holds; never an observed
+ range such as `DATAMAX`. headers_json is an object of keyword to value,
+ each a string, number or bool; other values are left out. Returns
+ `{"level": 65535.0, "source": "encoding"}`, with source `saturate`,
+ `satlevel` or `encoding`, or `null` for a frame that declares no level.
+ Free the result with seiza_string_free.
+
+ # Safety
+ headers_json is a NUL-terminated UTF-8 object; error_out, if non-null,
+ points to writable pointer storage.
+ */
+char *seiza_saturation_level_json(const char *headers_json, char **error_out);
 
 /*
  Apply a continuum plan, preserving signed linear residuals and coverage.
@@ -7017,13 +7180,30 @@ char *seiza_satellite_catalog_tracks_json(const SeizaSatelliteCatalog *catalog,
 void seiza_satellite_catalog_free(SeizaSatelliteCatalog *catalog);
 
 /*
+ Open an ordinary fixed-size stack. The first light is integrated using its
+ assigned calibration. Push the remaining lights. Paths, sessions and
+ assignment arrays have the same format as the expanded session opener.
+
+ # Safety
+ The three required JSON pointers must name NUL-terminated UTF-8 strings.
+ `options_json` may be null. A non-null `error_out` must be writable.
+ */
+SeizaLiveStacker *seiza_live_stacker_open_fits_sessions(const char *paths_json,
+                                                        const char *sessions_json,
+                                                        const char *assignments_json,
+                                                        const char *options_json,
+                                                        char **error_out);
+
+/*
  Plan an empty expanded stack with per-light calibration sessions.
  `paths_json` is an array of original file paths, `assignments_json` an
  equally long array of session indices, and `sessions_json` an array of
- `{bias, dark, flat, darkExposureSeconds, pedestal, normalizedFullScale,
+ `{bias, dark, flat, darkExposureSeconds, pedestal, skyFlatPedestalAdu, normalizedFullScale,
  tolerances}` records (paths may
  be omitted/null). Tolerances use camelCase and include the lightRotation
- basis. Omitted tolerances use the complete native default gate.
+ basis. Omitted tolerances use the native defaults. Set skyFlatPedestalAdu with a calibrated mono flat to subtract
+ detector sky illumination. It is the residual pedestal, zero after bias
+ or dark subtraction. Omit it for normal flat division.
 
  Assignments apply automatically when pushing these files, including after
  context restore. Manual master/gate changes and anonymous pixel pushes

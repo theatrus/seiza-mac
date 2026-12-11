@@ -236,9 +236,8 @@ jobs:
             '' \
             "### New in ${version}" \
             '' \
-            '- StarXTerminator works with a standard RC-Astro install. 0.10.1 could not remember rc-astro when RC-Astro installed it, as it does by default, and Settings showed "Could not open() the item". Choose rc-astro again in Settings → Star separation if it was not saved.' \
-            '- Uses Seiza 0.61.0 for plate solving, stacking, star analysis and Parallax videos.' \
-            '- Retains running outside the App Sandbox from 0.10.1, and AI Noise Reduction and saved processing from 0.10.0.' \
+            '- Updated the plate solver, stacker, image processing and Parallax engine to Seiza 0.68.0. This release also refreshes the Rust dependencies.' \
+            '- The app now uses the Seiza Desktop name.' \
             '' \
             "- [Download the universal DMG](${release_base}/Seiza-${version}-universal.dmg)" \
             "- [Download the zipped application](${release_base}/Seiza-${version}-universal.zip)" \
