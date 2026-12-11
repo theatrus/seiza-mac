@@ -14,7 +14,9 @@ concurrency:
 
 jobs:
   macos:
-    runs-on: macos-26
+    # macOS jobs run on our self-hosted Apple silicon runner, except for pull
+    # requests from forks, which stay on GitHub's runners.
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'macos-26' || fromJSON('["self-hosted","macos","arm64","ghr-macos-arm64"]') }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
