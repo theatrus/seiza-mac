@@ -6,9 +6,9 @@ use seiza_compose::{
 };
 use seiza_fits::{HeaderValue, WriteHeaderCard};
 use seiza_stacking::{
-    ContinuumFitOptions, ContinuumOrigin, ContinuumPhotometryOptions, ContinuumPlan,
-    ContinuumPsfOptions, ContinuumSource, ContinuumSources, ContinuumTransfer, FitsFrame,
-    LinearImage,
+    ContinuumClippingOrigin, ContinuumFitOptions, ContinuumOrigin, ContinuumPhotometryOptions,
+    ContinuumPlan, ContinuumPsfOptions, ContinuumSource, ContinuumSources, ContinuumTransfer,
+    FitsFrame, LinearImage,
 };
 use seiza_stretch::{SampleDomain, StretchConfig, StretchParams, StretchStack};
 use serde::Deserialize;
@@ -329,7 +329,6 @@ fn continuum(
     }
     let mut sources = Vec::new();
     let mut masks = Vec::new();
-    let mut has_masks = false;
     for (index, input) in inputs.iter().enumerate() {
         require_linear(input)?;
         let mut source = ContinuumSource {
@@ -338,9 +337,9 @@ fn continuum(
             transfer: ContinuumTransfer::Linear,
             saturation: request.saturations.get(index).copied().flatten(),
             clipping_revision: None,
+            clipping_origin: ContinuumClippingOrigin::Producer,
         };
         let mask = if let Some(Some(path)) = request.clipping_masks.get(index) {
-            has_masks = true;
             let loaded = load(path)?;
             if loaded.frame.image.channels != 1
                 || (loaded.frame.image.width, loaded.frame.image.height)
@@ -355,15 +354,17 @@ fn continuum(
                 return Err("Clipping masks must be aligned mono images with exactly 0 (usable) or 1 (clipped).".into());
             }
             source.clipping_revision = Some(loaded.revision);
-            loaded
-                .frame
-                .image
-                .data
-                .iter()
-                .map(|v| u8::from(*v == 1.0))
-                .collect()
+            Some(
+                loaded
+                    .frame
+                    .image
+                    .data
+                    .iter()
+                    .map(|v| u8::from(*v == 1.0))
+                    .collect::<Vec<_>>(),
+            )
         } else {
-            vec![0_u8; input.frame.image.data.len()]
+            None
         };
         masks.push(mask);
         sources.push(source);
@@ -392,26 +393,16 @@ fn continuum(
             psf_matching: request.psf_matching.then(ContinuumPsfOptions::default),
             ..Default::default()
         };
-        let outcome = if has_masks {
-            seiza_stacking::measure_and_fit_continuum_masked(
-                &inputs[0].frame.image,
-                &reference_images,
-                &sources,
-                &masks.iter().map(Vec::as_slice).collect::<Vec<_>>(),
-                &[],
-                &ContinuumFitOptions::default(),
-                &photometry,
-            )
-        } else {
-            seiza_stacking::measure_and_fit_continuum(
-                &inputs[0].frame.image,
-                &reference_images,
-                &sources,
-                &[],
-                &ContinuumFitOptions::default(),
-                &photometry,
-            )
-        }
+        let masks: Vec<_> = masks.iter().map(Option::as_deref).collect();
+        let outcome = seiza_stacking::measure_and_fit_continuum_masked(
+            &inputs[0].frame.image,
+            &reference_images,
+            &sources,
+            &masks,
+            &[],
+            &ContinuumFitOptions::default(),
+            &photometry,
+        )
         .map_err(|e| e.to_string())?;
         return Ok((
             None,
