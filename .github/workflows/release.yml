@@ -15,10 +15,15 @@ jobs:
   dmg:
     if: github.repository == 'theatrus/seiza-mac' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     environment: signing
-    runs-on: macos-26
+    # Our own Apple silicon runner (m6mini), as ci.yml uses. Tags come only
+    # from this repository, so there is no fork case to send elsewhere.
+    runs-on: [self-hosted, macos, arm64, ghr-macos-arm64]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Self-hosted: keep target/ from earlier jobs (the runner's cleanup removes everything else).
+          clean: ${{ runner.environment == 'github-hosted' }}
 
       - uses: dtolnay/rust-toolchain@1.99.1
         with:
@@ -27,6 +32,8 @@ jobs:
 
       - name: Restore Rust build cache
         uses: Swatinem/rust-cache@v2
+        # The self-hosted VM keeps target/ itself; GitHub's cache would only overwrite it.
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: seiza-mac
           save-if: false
@@ -109,7 +116,9 @@ jobs:
           test -x DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_appcast
           df -h .
           du -sh target .build/rust DerivedData/Build/Intermediates.noindex || true
-          rm -rf target .build/rust DerivedData/Build/Intermediates.noindex
+          rm -rf .build/rust DerivedData/Build/Intermediates.noindex
+          # Our runner has the disk and keeps target/ for the next job.
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then rm -rf target; fi
           df -h .
 
       - name: Import Developer ID certificate
