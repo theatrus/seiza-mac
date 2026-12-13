@@ -23,9 +23,13 @@ struct CatalogStatus: Decodable, Equatable {
 }
 
 enum CatalogSetupPreset: UInt32, CaseIterable, Identifiable {
-    case standardBlind = 0
-    case deepestBlind = 1
-    case all = 2
+    case gaiaDr4 = 0
+    case gaiaDr4G17 = 6
+    case gaiaDr4Solver = 7
+    case gaiaDr4SolverG20 = 8
+    case gaiaDr3Standard = 5
+    case gaiaDr3Deep = 1
+    case gaiaDr3All = 2
     // App-owned selection, dispatched to the Mac adapter, never upstream's enum.
     case parallaxDistances = 100
 
@@ -33,23 +37,104 @@ enum CatalogSetupPreset: UInt32, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .standardBlind: "Standard blind solving"
-        case .deepestBlind: "Deepest blind solving"
-        case .all: "Everything"
+        case .gaiaDr4: "Gaia DR4 (recommended)"
+        case .gaiaDr4G17: "Gaia DR4 All-sky G≤17"
+        case .gaiaDr4Solver: "Gaia DR4 Solver G≤17"
+        case .gaiaDr4SolverG20: "Gaia DR4 Solver G≤20"
+        case .gaiaDr3Standard: "Gaia DR3 Solver G≤17"
+        case .gaiaDr3Deep: "Gaia DR3 Solver G≤20"
+        case .gaiaDr3All: "Gaia DR3 Complete"
         case .parallaxDistances: "Offline parallax distances"
         }
     }
 
     var detail: String {
         switch self {
-        case .standardBlind:
-            "Recommended. G≤17 Gaia stars, blind index, named stars, deep-sky objects, transients, and Solar System bodies."
-        case .deepestBlind:
-            "For the faintest crowded fields. Replaces the standard star catalog with the optional G≤20 catalog (about 9 GB larger)."
-        case .all:
-            "Every published solver and overlay catalog, including both standard and G≤20 data. Intended for development and offline use."
+        case .gaiaDr4:
+            "All-sky G≤13 plate solving, color calibration, offline stellar distances, and sky annotations."
+        case .gaiaDr4G17:
+            "Deeper all-sky solving, color calibration, offline stellar distances, and sky annotations."
+        case .gaiaDr4Solver:
+            "Plate solving with G≤16 patterns and G≤17 verification, plus sky annotations."
+        case .gaiaDr4SolverG20:
+            "Uses the Gaia DR4 G≤16 pattern index with a deeper G≤20 verification catalog and sky annotations."
+        case .gaiaDr3Standard:
+            "The previous Gaia DR3 solver and sky annotations for existing workflows."
+        case .gaiaDr3Deep:
+            "The deeper Gaia DR3 verification catalog, with the same pattern index and sky annotations."
+        case .gaiaDr3All:
+            "The complete legacy Gaia DR3 set, including its solver, photometry, XP spectra, and distance catalogs."
         case .parallaxDistances:
-            "Stellar distances, object distances, and the object catalogue for offline parallax and tours. Reuses existing downloads. Plate solving needs a standard or deepest solving package separately."
+            "Stellar distances, object distances, and the object catalogue for offline parallax and tours. Reuses existing downloads. Plate solving needs a solving package separately."
+        }
+    }
+
+    /// The folder inside the shared default catalog directory that the core
+    /// installs this set into. A custom directory receives the files directly.
+    var defaultSubdirectory: String? {
+        switch self {
+        case .gaiaDr4: "gaia-dr4"
+        case .gaiaDr4G17, .gaiaDr4Solver: "gaia-dr4-g17"
+        case .gaiaDr4SolverG20: "gaia-dr4-g20"
+        case .gaiaDr3Standard, .gaiaDr3Deep, .gaiaDr3All, .parallaxDistances: nil
+        }
+    }
+
+    /// The files that tell this set apart from the others once installed.
+    var identifyingFiles: [String] {
+        switch self {
+        case .gaiaDr4:
+            ["gaia-dr4.bin", "stars-gaia.bin", "stars-gaia.pm.bin", "blind-gaia13.idx", "star-distances.bin"]
+        case .gaiaDr4G17:
+            ["gaia-dr4.bin", "stars-gaia.bin", "stars-gaia.pm.bin", "blind-gaia17.idx", "star-distances.bin"]
+        case .gaiaDr4Solver:
+            ["stars-gaia.bin", "blind-gaia17.idx"]
+        case .gaiaDr4SolverG20:
+            ["stars-deep-dr4-gaia20.bin", "blind-gaia17.idx"]
+        case .gaiaDr3Standard:
+            ["stars-deep-gaia17.bin", "blind-gaia16.idx"]
+        case .gaiaDr3Deep:
+            ["stars-deep-gaia20.bin", "blind-gaia16.idx"]
+        case .gaiaDr3All:
+            [
+                "stars-deep-gaia17.bin", "stars-deep-gaia20.bin", "blind-gaia16.idx",
+                "stars-gaia-photometry.bin", "stars-gaia-spectra.bin",
+                "object-distances.bin", "star-distances.bin",
+            ]
+        case .parallaxDistances:
+            ["star-distances.bin", "object-distances.bin", "objects.bin"]
+        }
+    }
+
+    /// Where setup puts this set: `root` itself for a custom directory, or the
+    /// set's folder inside the shared default directory.
+    func destination(root: URL, usesDefaultDirectory: Bool) -> URL {
+        guard usesDefaultDirectory, let defaultSubdirectory else { return root }
+        return root.appendingPathComponent(defaultSubdirectory, isDirectory: true)
+    }
+
+    /// The Gaia DR4 set that keeps the depth of what is already installed, so
+    /// moving to DR4 never trades a deeper catalog for the G≤13 default.
+    static func matchingInstalledBase(root: URL, usesDefaultDirectory: Bool) -> CatalogSetupPreset {
+        func has(_ preset: CatalogSetupPreset) -> Bool {
+            preset.isInstalled(root: root, usesDefaultDirectory: usesDefaultDirectory)
+        }
+        if has(.gaiaDr4SolverG20) || has(.gaiaDr3Deep) { return .gaiaDr4SolverG20 }
+        if has(.gaiaDr4G17) { return .gaiaDr4G17 }
+        guard has(.gaiaDr4Solver) || has(.gaiaDr3Standard) else { return .gaiaDr4 }
+        // The solver-only set has no distances or colour calibration data.
+        let usesMoreThanSolving = has(.gaiaDr4) || ["star-distances.bin", "stars-gaia-photometry.bin"].contains {
+            FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path)
+        }
+        return usesMoreThanSolving ? .gaiaDr4G17 : .gaiaDr4Solver
+    }
+
+    func isInstalled(root: URL, usesDefaultDirectory: Bool) -> Bool {
+        let folder = destination(root: root, usesDefaultDirectory: usesDefaultDirectory)
+        return identifyingFiles.allSatisfy {
+            var isDirectory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path, isDirectory: &isDirectory)
+                && !isDirectory.boolValue
         }
     }
 }

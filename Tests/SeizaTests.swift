@@ -2869,12 +2869,58 @@ final class CatalogSetupPayloadTests: XCTestCase {
     }
 
     func testCatalogSetupPresetABIValuesStayStable() {
-        XCTAssertEqual(CatalogSetupPreset.allCases, [.standardBlind, .deepestBlind, .all, .parallaxDistances])
-        XCTAssertEqual(CatalogSetupPreset.standardBlind.rawValue, 0)
-        XCTAssertEqual(CatalogSetupPreset.deepestBlind.rawValue, 1)
-        XCTAssertEqual(CatalogSetupPreset.all.rawValue, 2)
-        XCTAssertEqual(CatalogSetupPreset.parallaxDistances.rawValue, 100)
-        XCTAssertTrue(CatalogSetupPreset.standardBlind.detail.contains("Recommended"))
+        XCTAssertEqual(CatalogSetupPreset.allCases.map(\.rawValue), [0, 6, 7, 8, 5, 1, 2, 100])
+        XCTAssertEqual(CatalogSetupPreset.allCases.first, .gaiaDr4)
+        XCTAssertEqual(CatalogSetupPreset.gaiaDr4.title, "Gaia DR4 (recommended)")
+    }
+
+    func testCatalogPresetInstallStateFollowsItsOwnFolderAndFiles() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in CatalogSetupPreset.gaiaDr3Standard.identifyingFiles {
+            try Data().write(to: root.appendingPathComponent(name))
+        }
+        // A ready DR3 solver in the shared folder says nothing about DR4.
+        XCTAssertTrue(CatalogSetupPreset.gaiaDr3Standard.isInstalled(root: root, usesDefaultDirectory: true))
+        XCTAssertFalse(CatalogSetupPreset.gaiaDr3Deep.isInstalled(root: root, usesDefaultDirectory: true))
+        XCTAssertFalse(CatalogSetupPreset.gaiaDr4.isInstalled(root: root, usesDefaultDirectory: true))
+
+        let dr4 = CatalogSetupPreset.gaiaDr4.destination(root: root, usesDefaultDirectory: true)
+        XCTAssertEqual(dr4.lastPathComponent, "gaia-dr4")
+        XCTAssertEqual(CatalogSetupPreset.gaiaDr4G17.destination(root: root, usesDefaultDirectory: true).lastPathComponent, "gaia-dr4-g17")
+        XCTAssertEqual(CatalogSetupPreset.gaiaDr4SolverG20.destination(root: root, usesDefaultDirectory: true).lastPathComponent, "gaia-dr4-g20")
+        XCTAssertEqual(CatalogSetupPreset.gaiaDr4.destination(root: root, usesDefaultDirectory: false), root)
+        try FileManager.default.createDirectory(at: dr4, withIntermediateDirectories: true)
+        for name in CatalogSetupPreset.gaiaDr4.identifyingFiles {
+            try Data().write(to: dr4.appendingPathComponent(name))
+        }
+        XCTAssertTrue(CatalogSetupPreset.gaiaDr4.isInstalled(root: root, usesDefaultDirectory: true))
+        XCTAssertFalse(CatalogSetupPreset.gaiaDr4.isInstalled(root: root, usesDefaultDirectory: false))
+        XCTAssertFalse(CatalogSetupPreset.gaiaDr4G17.isInstalled(root: root, usesDefaultDirectory: true))
+    }
+
+    func testSuggestedDr4SetKeepsTheInstalledDepth() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func add(_ names: [String], to folder: URL) throws {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for name in names { try Data().write(to: folder.appendingPathComponent(name)) }
+        }
+        func suggestion() -> CatalogSetupPreset {
+            CatalogSetupPreset.matchingInstalledBase(root: root, usesDefaultDirectory: true)
+        }
+        XCTAssertEqual(suggestion(), .gaiaDr4)
+        try add(CatalogSetupPreset.gaiaDr3Standard.identifyingFiles, to: root)
+        XCTAssertEqual(suggestion(), .gaiaDr4Solver)
+        try add(["star-distances.bin"], to: root)
+        XCTAssertEqual(suggestion(), .gaiaDr4G17)
+        // Installing the G≤13 set beside a G≤17 base still suggests G≤17.
+        try add(CatalogSetupPreset.gaiaDr4.identifyingFiles, to: root.appendingPathComponent("gaia-dr4"))
+        XCTAssertEqual(suggestion(), .gaiaDr4G17)
+        try add(CatalogSetupPreset.gaiaDr3Deep.identifyingFiles, to: root)
+        XCTAssertEqual(suggestion(), .gaiaDr4SolverG20)
     }
 
     func testDistanceCoverageRequiresAUsableDatabaseWithSufficientDepth() throws {

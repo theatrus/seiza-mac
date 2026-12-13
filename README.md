@@ -398,11 +398,12 @@ Solve, or when preparing a video or generating a tour without sky coordinates.
 Blind solving any supported FITS, XISF, or raster image requires
 a complete Seiza catalog directory containing a star catalog and blind index.
 
-Open **Seiza Desktop > Settings** (`Command-,`), leave **Standard blind solving**
-selected, and click **Download and Install Catalogs**. You can use Seiza's
-default data location or choose another writable directory. The Settings pane
-reports download, installation, and verification progress and may be closed
-while setup continues.
+Open **Seiza Desktop > Settings** (`Command-,`), select **Gaia DR4 (recommended)**,
+and click **Download and Install Catalogs**. The G≤13 set covers plate solving,
+color calibration, offline stellar distances, and sky annotations. Deeper DR4
+sets and the previous DR3 sets are also available. Use Seiza's default location
+or choose a separate writable folder for each set. Setup continues after the
+Settings pane closes.
 
 ![Seiza catalog download and verification controls in Settings](docs/images/seiza-catalog-setup.jpg)
 
@@ -528,9 +529,9 @@ DerivedData/Build/Products/Debug/Seiza.app
 
 Open `Seiza.xcodeproj` to run and sign it with a local development team.
 
-This branch targets `seiza-cabi`/`seiza` 0.68.0,
-`seiza-parallax` 0.38.0, `seiza-stacking` 0.76.0, `seiza-compose` 0.12.0 and
-`seiza-download` 0.13.0.
+This branch targets `seiza-cabi`/`seiza` 0.72.0,
+`seiza-parallax` 0.43.0, `seiza-stacking` 0.80.0, `seiza-compose` 0.16.0 and
+`seiza-download` 0.16.0.
 The shared file coordinator introduced by [Seiza #406](https://github.com/theatrus/seiza/pull/406)
 is upstream. Swift calls its C ABI directly; the Mac calibration coordinator has
 moved upstream.

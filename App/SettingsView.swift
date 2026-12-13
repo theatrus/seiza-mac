@@ -7,6 +7,9 @@ final class CatalogSetupController: ObservableObject {
 
     @Published private(set) var status: CatalogStatus?
     @Published private(set) var distanceStatus: DistanceCatalogStatus?
+    @Published private(set) var installedPresets: Set<CatalogSetupPreset> = []
+    /// The DR4 set as deep as the catalogs already installed; nil until the first status check.
+    @Published private(set) var matchingPreset: CatalogSetupPreset?
     @Published private(set) var activePreset: CatalogSetupPreset?
     @Published private(set) var installVersion = 0
     @Published private(set) var progress: CatalogSetupProgress?
@@ -16,11 +19,7 @@ final class CatalogSetupController: ObservableObject {
 
     private var statusGeneration = 0
 
-    var isReadyForSolving: Bool {
-        status?.readyForSolving == true
-    }
-
-    func refreshStatus() {
+    func refreshStatus(preservingSetupError: Bool = false) {
         statusGeneration &+= 1
         let generation = statusGeneration
         let catalogURL = CatalogAccess.resolve()
@@ -30,7 +29,16 @@ final class CatalogSetupController: ObservableObject {
             defer {
                 if accessing { catalogURL?.stopAccessingSecurityScopedResource() }
             }
-            let result = Result { try (SeizaCore.catalogStatus(catalogDirectory: catalogURL), SeizaCore.distanceCatalogStatus(catalogDirectory: catalogURL)) }
+            let result = Result {
+                let status = try SeizaCore.catalogStatus(catalogDirectory: catalogURL)
+                let distances = try SeizaCore.distanceCatalogStatus(catalogDirectory: catalogURL)
+                let root = catalogURL ?? URL(fileURLWithPath: status.directory, isDirectory: true)
+                let installed = Set(CatalogSetupPreset.allCases.filter {
+                    $0.isInstalled(root: root, usesDefaultDirectory: catalogURL == nil)
+                })
+                let matching = CatalogSetupPreset.matchingInstalledBase(root: root, usesDefaultDirectory: catalogURL == nil)
+                return (status, distances, installed, matching)
+            }
             DispatchQueue.main.async {
                 guard let self, self.statusGeneration == generation else { return }
                 self.isRefreshing = false
@@ -38,9 +46,11 @@ final class CatalogSetupController: ObservableObject {
                 case .success(let status):
                     self.status = status.0
                     self.distanceStatus = status.1
-                    self.errorMessage = nil
+                    self.installedPresets = status.2
+                    self.matchingPreset = status.3
+                    if !preservingSetupError { self.errorMessage = nil }
                 case .failure(let error):
-                    self.errorMessage = error.localizedDescription
+                    if !preservingSetupError { self.errorMessage = error.localizedDescription }
                 }
             }
         }
@@ -85,6 +95,10 @@ final class CatalogSetupController: ObservableObject {
                 case .failure(let error):
                     if self.progress?.phase == .manifest { self.progress = nil }
                     self.errorMessage = error.localizedDescription
+                    if preset == .parallaxDistances {
+                        if (self.progress?.filesCompleted ?? 0) > 0 { self.installVersion += 1 }
+                        self.refreshStatus(preservingSetupError: true)
+                    }
                 }
             }
         }
@@ -145,7 +159,8 @@ struct SettingsView: View {
     @AppStorage("gpuPlanningBudgetMiB") private var gpuPlanningBudgetMiB = 0
     @AppStorage("useGpuForStacking") private var useGpuForStacking = true
     @StateObject private var setup = CatalogSetupController.shared
-    @State private var preset = CatalogSetupPreset.standardBlind
+    @State private var preset = CatalogSetupController.shared.matchingPreset ?? .gaiaDr4
+    @State private var presetWasChosen = false
     @State private var selectionError: String?
     @StateObject private var rcAstro = RcAstroSettings.shared
     @State private var rcAstroError: String?
@@ -227,8 +242,6 @@ struct SettingsView: View {
                         )
                     }
 
-                    Divider()
-
                     ForEach(CatalogComponentDisplay.entries(from: status)) { component in
                         LabeledContent(component.title) {
                             VStack(alignment: .trailing, spacing: 2) {
@@ -261,7 +274,7 @@ struct SettingsView: View {
 
                 HStack {
                     Spacer()
-                    Button(action: setup.refreshStatus) {
+                    Button(action: { setup.refreshStatus() }) {
                         HStack(spacing: 6) {
                             if setup.isRefreshing {
                                 ProgressView()
@@ -277,7 +290,13 @@ struct SettingsView: View {
             }
 
             Section("Catalog setup") {
-                Picker("Package", selection: $preset) {
+                Picker("Package", selection: Binding(
+                    get: { preset },
+                    set: {
+                        preset = $0
+                        presetWasChosen = true
+                    }
+                )) {
                     ForEach(CatalogSetupPreset.allCases) { preset in
                         Text(preset.title).tag(preset)
                     }
@@ -287,9 +306,20 @@ struct SettingsView: View {
                 Text(preset.detail)
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                if let destination = setupDestination {
+                    Text("Installs in \(NSString(string: destination).abbreviatingWithTildeInPath)")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                if !catalogDirectory.isEmpty, preset != .parallaxDistances {
+                    Text("Choose a separate custom folder for each catalog set to keep its star catalog and blind index together.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
 
                 HStack {
-                    Button(setup.isReadyForSolving ? "Verify or Repair Catalogs" : "Download and Install Catalogs") {
+                    Button(setup.installedPresets.contains(preset) ? "Verify or Repair Catalogs" : "Download and Install Catalogs") {
                         setup.install(preset)
                     }
                     .buttonStyle(.borderedProminent)
@@ -330,6 +360,20 @@ struct SettingsView: View {
         .onAppear {
             setup.refreshStatus()
         }
+        .onChange(of: setup.matchingPreset) { _, matching in
+            // Start on the set that matches what is installed, until the user picks one.
+            if let matching, !presetWasChosen, !setup.isRunning { preset = matching }
+        }
+    }
+
+    /// The folder the selected package installs into, once the catalog root is known.
+    private var setupDestination: String? {
+        let root = catalogDirectory.isEmpty ? setup.status?.directory : catalogDirectory
+        guard let root, !root.isEmpty else { return nil }
+        return preset.destination(
+            root: URL(fileURLWithPath: root, isDirectory: true),
+            usesDefaultDirectory: catalogDirectory.isEmpty
+        ).path
     }
 
     private var displayPath: String {
