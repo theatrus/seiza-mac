@@ -2874,6 +2874,32 @@ final class CatalogSetupPayloadTests: XCTestCase {
         XCTAssertEqual(CatalogSetupPreset.gaiaDr4.title, "Gaia DR4 (recommended)")
     }
 
+    func testCatalogPresetInstallStateFollowsItsOwnFolderAndFiles() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in CatalogSetupPreset.gaiaDr3Standard.identifyingFiles {
+            try Data().write(to: root.appendingPathComponent(name))
+        }
+        // A ready DR3 solver in the shared folder says nothing about DR4.
+        XCTAssertTrue(CatalogSetupPreset.gaiaDr3Standard.isInstalled(root: root, usesDefaultDirectory: true))
+        XCTAssertFalse(CatalogSetupPreset.gaiaDr3Deep.isInstalled(root: root, usesDefaultDirectory: true))
+        XCTAssertFalse(CatalogSetupPreset.gaiaDr4.isInstalled(root: root, usesDefaultDirectory: true))
+
+        let dr4 = CatalogSetupPreset.gaiaDr4.destination(root: root, usesDefaultDirectory: true)
+        XCTAssertEqual(dr4.lastPathComponent, "gaia-dr4")
+        XCTAssertEqual(CatalogSetupPreset.gaiaDr4G17.destination(root: root, usesDefaultDirectory: true).lastPathComponent, "gaia-dr4-g17")
+        XCTAssertEqual(CatalogSetupPreset.gaiaDr4SolverG20.destination(root: root, usesDefaultDirectory: true).lastPathComponent, "gaia-dr4-g20")
+        XCTAssertEqual(CatalogSetupPreset.gaiaDr4.destination(root: root, usesDefaultDirectory: false), root)
+        try FileManager.default.createDirectory(at: dr4, withIntermediateDirectories: true)
+        for name in CatalogSetupPreset.gaiaDr4.identifyingFiles {
+            try Data().write(to: dr4.appendingPathComponent(name))
+        }
+        XCTAssertTrue(CatalogSetupPreset.gaiaDr4.isInstalled(root: root, usesDefaultDirectory: true))
+        XCTAssertFalse(CatalogSetupPreset.gaiaDr4.isInstalled(root: root, usesDefaultDirectory: false))
+        XCTAssertFalse(CatalogSetupPreset.gaiaDr4G17.isInstalled(root: root, usesDefaultDirectory: true))
+    }
+
     func testDistanceCoverageRequiresAUsableDatabaseWithSufficientDepth() throws {
         let data = Data(#"{"directory":"/tmp/catalogs","stars":{"available":true,"maxMagnitude":17.0,"starCount":12500000},"objects":{"available":true}}"#.utf8)
         let status = try JSONDecoder().decode(DistanceCatalogStatus.self, from: data)

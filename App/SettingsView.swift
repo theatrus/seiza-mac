@@ -7,6 +7,7 @@ final class CatalogSetupController: ObservableObject {
 
     @Published private(set) var status: CatalogStatus?
     @Published private(set) var distanceStatus: DistanceCatalogStatus?
+    @Published private(set) var installedPresets: Set<CatalogSetupPreset> = []
     @Published private(set) var activePreset: CatalogSetupPreset?
     @Published private(set) var installVersion = 0
     @Published private(set) var progress: CatalogSetupProgress?
@@ -15,10 +16,6 @@ final class CatalogSetupController: ObservableObject {
     @Published private(set) var errorMessage: String?
 
     private var statusGeneration = 0
-
-    var isReadyForSolving: Bool {
-        status?.readyForSolving == true
-    }
 
     func refreshStatus() {
         statusGeneration &+= 1
@@ -30,7 +27,15 @@ final class CatalogSetupController: ObservableObject {
             defer {
                 if accessing { catalogURL?.stopAccessingSecurityScopedResource() }
             }
-            let result = Result { try (SeizaCore.catalogStatus(catalogDirectory: catalogURL), SeizaCore.distanceCatalogStatus(catalogDirectory: catalogURL)) }
+            let result = Result {
+                let status = try SeizaCore.catalogStatus(catalogDirectory: catalogURL)
+                let distances = try SeizaCore.distanceCatalogStatus(catalogDirectory: catalogURL)
+                let root = catalogURL ?? URL(fileURLWithPath: status.directory, isDirectory: true)
+                let installed = Set(CatalogSetupPreset.allCases.filter {
+                    $0.isInstalled(root: root, usesDefaultDirectory: catalogURL == nil)
+                })
+                return (status, distances, installed)
+            }
             DispatchQueue.main.async {
                 guard let self, self.statusGeneration == generation else { return }
                 self.isRefreshing = false
@@ -38,6 +43,7 @@ final class CatalogSetupController: ObservableObject {
                 case .success(let status):
                     self.status = status.0
                     self.distanceStatus = status.1
+                    self.installedPresets = status.2
                     self.errorMessage = nil
                 case .failure(let error):
                     self.errorMessage = error.localizedDescription
@@ -227,8 +233,6 @@ struct SettingsView: View {
                         )
                     }
 
-                    Divider()
-
                     ForEach(CatalogComponentDisplay.entries(from: status)) { component in
                         LabeledContent(component.title) {
                             VStack(alignment: .trailing, spacing: 2) {
@@ -287,6 +291,12 @@ struct SettingsView: View {
                 Text(preset.detail)
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                if let destination = setupDestination {
+                    Text("Installs in \(NSString(string: destination).abbreviatingWithTildeInPath)")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
                 if !catalogDirectory.isEmpty, preset != .parallaxDistances {
                     Text("Choose a separate custom folder for each catalog set to keep its star catalog and blind index together.")
                         .font(.callout)
@@ -294,7 +304,7 @@ struct SettingsView: View {
                 }
 
                 HStack {
-                    Button(setup.isReadyForSolving ? "Verify or Repair Catalogs" : "Download and Install Catalogs") {
+                    Button(setup.installedPresets.contains(preset) ? "Verify or Repair Catalogs" : "Download and Install Catalogs") {
                         setup.install(preset)
                     }
                     .buttonStyle(.borderedProminent)
@@ -335,6 +345,16 @@ struct SettingsView: View {
         .onAppear {
             setup.refreshStatus()
         }
+    }
+
+    /// The folder the selected package installs into, once the catalog root is known.
+    private var setupDestination: String? {
+        let root = catalogDirectory.isEmpty ? setup.status?.directory : catalogDirectory
+        guard let root, !root.isEmpty else { return nil }
+        return preset.destination(
+            root: URL(fileURLWithPath: root, isDirectory: true),
+            usesDefaultDirectory: catalogDirectory.isEmpty
+        ).path
     }
 
     private var displayPath: String {

@@ -68,6 +68,59 @@ enum CatalogSetupPreset: UInt32, CaseIterable, Identifiable {
             "Stellar distances, object distances, and the object catalogue for offline parallax and tours. Reuses existing downloads. Plate solving needs a solving package separately."
         }
     }
+
+    /// The folder inside the shared default catalog directory that the core
+    /// installs this set into. A custom directory receives the files directly.
+    var defaultSubdirectory: String? {
+        switch self {
+        case .gaiaDr4: "gaia-dr4"
+        case .gaiaDr4G17, .gaiaDr4Solver: "gaia-dr4-g17"
+        case .gaiaDr4SolverG20: "gaia-dr4-g20"
+        case .gaiaDr3Standard, .gaiaDr3Deep, .gaiaDr3All, .parallaxDistances: nil
+        }
+    }
+
+    /// The files that tell this set apart from the others once installed.
+    var identifyingFiles: [String] {
+        switch self {
+        case .gaiaDr4:
+            ["gaia-dr4.bin", "stars-gaia.bin", "stars-gaia.pm.bin", "blind-gaia13.idx", "star-distances.bin"]
+        case .gaiaDr4G17:
+            ["gaia-dr4.bin", "stars-gaia.bin", "stars-gaia.pm.bin", "blind-gaia17.idx", "star-distances.bin"]
+        case .gaiaDr4Solver:
+            ["stars-gaia.bin", "blind-gaia17.idx"]
+        case .gaiaDr4SolverG20:
+            ["stars-deep-dr4-gaia20.bin", "blind-gaia17.idx"]
+        case .gaiaDr3Standard:
+            ["stars-deep-gaia17.bin", "blind-gaia16.idx"]
+        case .gaiaDr3Deep:
+            ["stars-deep-gaia20.bin", "blind-gaia16.idx"]
+        case .gaiaDr3All:
+            [
+                "stars-deep-gaia17.bin", "stars-deep-gaia20.bin", "blind-gaia16.idx",
+                "stars-gaia-photometry.bin", "stars-gaia-spectra.bin",
+                "object-distances.bin", "star-distances.bin",
+            ]
+        case .parallaxDistances:
+            ["star-distances.bin", "object-distances.bin", "objects.bin"]
+        }
+    }
+
+    /// Where setup puts this set: `root` itself for a custom directory, or the
+    /// set's folder inside the shared default directory.
+    func destination(root: URL, usesDefaultDirectory: Bool) -> URL {
+        guard usesDefaultDirectory, let defaultSubdirectory else { return root }
+        return root.appendingPathComponent(defaultSubdirectory, isDirectory: true)
+    }
+
+    func isInstalled(root: URL, usesDefaultDirectory: Bool) -> Bool {
+        let folder = destination(root: root, usesDefaultDirectory: usesDefaultDirectory)
+        return identifyingFiles.allSatisfy {
+            var isDirectory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path, isDirectory: &isDirectory)
+                && !isDirectory.boolValue
+        }
+    }
 }
 
 struct DistanceCatalogComponent: Decodable, Equatable {
