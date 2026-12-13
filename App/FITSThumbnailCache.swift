@@ -81,7 +81,9 @@ enum ImageThumbnailCache {
         ioQueue.async {
             guard
                 let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil),
-                let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+                let image = CGImageSourceCreateImageAtIndex(
+                    source, 0, [kCGImageSourceShouldCacheImmediately as String: true] as CFDictionary
+                )
             else {
                 try? FileManager.default.removeItem(at: fileURL)
                 completion(nil)
@@ -100,31 +102,33 @@ enum ImageThumbnailCache {
         }
     }
 
-    static func render(
+    static func loadOrRender(
         for url: URL,
         processing: FITSImageProcessingConfiguration? = nil,
         completion: @escaping (CGImage?) -> Void
     ) {
-        let processing = processing ?? SeizaCore.initialProcessing(for: url)
-        ImageRenderQueue.renderThumbnail(
-            url: url,
-            processing: processing,
-            completion: completion
-        )
+        // The default recipe requires reading the source header. Keep that
+        // read off the UI thread even when the final result is cached.
+        ioQueue.async {
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+            let processing = processing ?? SeizaCore.initialProcessing(for: url)
+            load(for: url, processing: processing) { cached in
+                if let cached {
+                    OperationQueue.main.addOperation { completion(cached) }
+                } else {
+                    ImageRenderQueue.renderThumbnail(url: url, processing: processing, completion: completion)
+                }
+            }
+        }
     }
 
     static func prefetch(
         _ urls: [URL],
         processing: FITSImageProcessingConfiguration? = nil
     ) {
-        for url in urls where memoryImage(
-            for: url,
-            processing: processing
-        ) == nil {
-            load(for: url, processing: processing) { cached in
-                guard cached == nil else { return }
-                render(for: url, processing: processing) { _ in }
-            }
+        for url in urls {
+            loadOrRender(for: url, processing: processing) { _ in }
         }
     }
 
@@ -253,7 +257,12 @@ enum ImageThumbnailCache {
 
 enum ImageRenderQueue {
     typealias ThumbnailCompletion = (CGImage?) -> Void
-    typealias FullCompletion = (Result<RenderedImage, Error>) -> Void
+    struct FullFrame {
+        let rendered: RenderedImage
+        let stamp: SkySourceStamp?
+    }
+
+    typealias FullCompletion = (Result<FullFrame, Error>) -> Void
 
     private enum JobKind {
         case thumbnail
@@ -261,7 +270,8 @@ enum ImageRenderQueue {
     }
 
     private struct Job {
-        var kind: JobKind
+        let id = UUID()
+        let kind: JobKind
         var thumbnailCompletions: [ThumbnailCompletion] = []
         var fullCompletions: [FullCompletion] = []
     }
@@ -309,58 +319,18 @@ enum ImageRenderQueue {
     ) {
         let processing = processing ?? SeizaCore.initialProcessing(for: url)
         let key = jobKey(for: url, processing: processing)
-        let shouldSchedule = stateQueue.sync {
-            if var job = jobs[key] {
-                job.thumbnailCompletions.append(completion)
-                jobs[key] = job
-                return false
+        let jobID = stateQueue.sync { () -> UUID? in
+            if jobs[key] != nil {
+                jobs[key]?.thumbnailCompletions.append(completion)
+                return nil
             }
-            jobs[key] = Job(
-                kind: .thumbnail,
-                thumbnailCompletions: [completion]
-            )
-            return true
+            let job = Job(kind: .thumbnail, thumbnailCompletions: [completion])
+            jobs[key] = job
+            return job.id
         }
-        guard shouldSchedule else { return }
-        scheduleThumbnail(
-            url: url,
-            key: key,
-            processing: processing
-        )
-    }
-
-    static func renderFull(
-        url: URL,
-        processing: FITSImageProcessingConfiguration,
-        completion: @escaping FullCompletion
-    ) {
-        let key = jobKey(for: url, processing: processing)
-        let shouldSchedule = stateQueue.sync {
-            if var job = jobs[key] {
-                job.fullCompletions.append(completion)
-                jobs[key] = job
-                return false
-            }
-            jobs[key] = Job(
-                kind: .full,
-                fullCompletions: [completion]
-            )
-            return true
-        }
-        guard shouldSchedule else { return }
-        scheduleFull(
-            url: url,
-            key: key,
-            processing: processing
-        )
-    }
-
-    private static func scheduleThumbnail(
-        url: URL,
-        key: String,
-        processing: FITSImageProcessingConfiguration
-    ) {
+        guard let jobID else { return }
         thumbnailOperations.addOperation {
+            guard stateQueue.sync(execute: { jobs[key]?.id == jobID }) else { return }
             let accessing = url.startAccessingSecurityScopedResource()
             defer { if accessing { url.stopAccessingSecurityScopedResource() } }
 
@@ -369,76 +339,83 @@ enum ImageRenderQueue {
                 maxDimension: UInt32(ImageThumbnailCache.maximumDimension),
                 processing: processing
             ).image
-            if let thumbnail {
-                ImageThumbnailCache.storeThumbnail(
-                    from: thumbnail,
-                    for: url,
-                    processing: processing
-                )
-            }
-
-            let outcome = stateQueue.sync { () -> ([ThumbnailCompletion], Bool) in
-                guard var job = jobs[key] else { return ([], false) }
-                let callbacks = job.thumbnailCompletions
-                job.thumbnailCompletions = []
-                if job.fullCompletions.isEmpty {
-                    jobs.removeValue(forKey: key)
-                    return (callbacks, false)
+            let callbacks = stateQueue.sync { () -> [ThumbnailCompletion] in
+                // An interactive load may have taken over the waiters while
+                // this render was running. Its pixels now own the cache entry.
+                guard jobs[key]?.id == jobID else { return [] }
+                if let thumbnail {
+                    ImageThumbnailCache.storeThumbnail(from: thumbnail, for: url, processing: processing)
                 }
-                job.kind = .full
-                jobs[key] = job
-                return (callbacks, true)
+                return jobs.removeValue(forKey: key)?.thumbnailCompletions ?? []
             }
             OperationQueue.main.addOperation {
-                outcome.0.forEach { $0(thumbnail) }
-            }
-            if outcome.1 {
-                scheduleFull(
-                    url: url,
-                    key: key,
-                    processing: processing
-                )
+                callbacks.forEach { $0(thumbnail) }
             }
         }
     }
 
-    private static func scheduleFull(
+    static func renderFull(
         url: URL,
-        key: String,
-        processing: FITSImageProcessingConfiguration
+        processing: FITSImageProcessingConfiguration,
+        reusing previous: PreviousImageCache.Frame? = nil,
+        completion: @escaping FullCompletion
     ) {
+        if let previous {
+            fullOperations.addOperation {
+                let accessing = url.startAccessingSecurityScopedResource()
+                defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+                if previous.matches(url: url, processing: processing, stamp: try? SkySourceStamp.capture(url)) {
+                    let frame = FullFrame(rendered: previous.rendered, stamp: previous.stamp)
+                    OperationQueue.main.addOperation { completion(.success(frame)) }
+                } else {
+                    renderFull(url: url, processing: processing, completion: completion)
+                }
+            }
+            return
+        }
+        let key = jobKey(for: url, processing: processing)
+        let shouldSchedule = stateQueue.sync {
+            if jobs[key]?.kind == .full {
+                jobs[key]?.fullCompletions.append(completion)
+                return false
+            }
+            // The full-size request can start even while thumbnail work is
+            // suspended. Its thumbnail also satisfies the existing waiters.
+            jobs[key] = Job(
+                kind: .full,
+                thumbnailCompletions: jobs[key]?.thumbnailCompletions ?? [],
+                fullCompletions: [completion]
+            )
+            return true
+        }
+        guard shouldSchedule else { return }
         fullOperations.addOperation {
             let accessing = url.startAccessingSecurityScopedResource()
             defer { if accessing { url.stopAccessingSecurityScopedResource() } }
 
             let result = Result {
-                try SeizaCore.render(
-                    url: url,
-                    processing: processing
-                )
+                let stamp = processing.ai == nil ? try? SkySourceStamp.capture(url) : nil
+                let rendered = try SeizaCore.render(url: url, processing: processing)
+                let validatedStamp = stamp.flatMap { before in
+                    (try? SkySourceStamp.capture(url)) == before ? before : nil
+                }
+                return FullFrame(rendered: rendered, stamp: validatedStamp)
             }
-            let thumbnail: CGImage?
-            switch result {
-            case .success(let rendered):
-                thumbnail = ImageThumbnailCache.storeThumbnail(
-                    from: rendered.image,
-                    for: url,
-                    processing: processing
-                )
-            case .failure:
-                thumbnail = nil
-            }
-
-            let callbacks = stateQueue.sync {
-                let job = jobs.removeValue(forKey: key)
-                return (
-                    job?.thumbnailCompletions ?? [],
-                    job?.fullCompletions ?? []
-                )
+            let thumbnail = try? result.map {
+                ImageThumbnailCache.storeThumbnail(from: $0.rendered.image, for: url, processing: processing)
+            }.get()
+            let callbacks = stateQueue.sync { jobs.removeValue(forKey: key) }
+            if case .failure = result, let callbacks {
+                // A smaller render can still succeed when a full frame fails.
+                for waiting in callbacks.thumbnailCompletions {
+                    renderThumbnail(url: url, processing: processing, completion: waiting)
+                }
             }
             OperationQueue.main.addOperation {
-                callbacks.0.forEach { $0(thumbnail) }
-                callbacks.1.forEach { $0(result) }
+                if let thumbnail {
+                    callbacks?.thumbnailCompletions.forEach { $0(thumbnail) }
+                }
+                callbacks?.fullCompletions.forEach { $0(result) }
             }
         }
     }
@@ -451,10 +428,8 @@ enum ImageRenderQueue {
     }
 }
 
-/// A serial, latest-only queue for interactive controls. It delivers a bounded
-/// responsive pass followed by a source-resolution pass. Pending work is
-/// cancelled when a newer request arrives; an already-running C ABI call is
-/// allowed to finish, but its obsolete result is discarded.
+/// Main-queue scheduling for the serial preview worker. Stretch edits can show
+/// an in-progress responsive pass, then refine the newest edit at full size.
 final class LatestImagePreviewRenderer {
     enum Pass: Equatable {
         case responsive
@@ -470,52 +445,130 @@ final class LatestImagePreviewRenderer {
         queue.maxConcurrentOperationCount = 1
         return queue
     }()
+    private var interactive = false
+    private var renderingResponsive = false
+    private var pendingResponsive: ImagePreviewOperation?
+    private var fullResolution: ImagePreviewOperation?
+    private var responsiveWake: DispatchWorkItem?
+    private var settleWake: DispatchWorkItem?
+    private var settled = false
+    private var nextResponsiveTime: TimeInterval = 0
+    private var flushResponsive = false
 
     func render(
         url: URL,
         responsiveProcessing: FITSImageProcessingConfiguration,
         fullResolutionProcessing: FITSImageProcessingConfiguration,
         plan: ImagePreviewRenderPlan,
+        immediate: Bool,
         progress: @escaping (String) -> Void = { _ in },
         completion: @escaping Completion
     ) {
-        operations.cancelAllOperations()
+        if !immediate || !interactive { cancel() }
+        interactive = immediate
+        fullResolution?.cancel()
+        settleWake?.cancel()
+        let refinement = ImagePreviewOperation(
+            url: url, processing: fullResolutionProcessing,
+            maxDimension: 0, pass: .fullResolution, progress: progress, completion: completion
+        )
+        fullResolution = refinement
+        settled = false
 
-        if !plan.needsFullResolutionRefinement {
-            operations.addOperation(
-                ImagePreviewOperation(
-                    url: url,
-                    processing: fullResolutionProcessing,
-                    maxDimension: 0,
-                    pass: .fullResolution, progress: progress,
-                    completion: completion
+        if immediate {
+            pendingResponsive = ImagePreviewOperation(
+                url: url, processing: responsiveProcessing,
+                maxDimension: UInt32(ImagePreviewRenderPlan.baselineMaxDimension), pass: .responsive,
+                progress: progress
+            ) { [weak self] pass, result in
+                guard let self else { return }
+                completion(pass, result)
+                self.renderingResponsive = false
+                let done = ProcessInfo.processInfo.systemUptime
+                self.nextResponsiveTime = self.flushResponsive ? 0 : done + Self.restInterval(
+                    renderTime: done - self.responsiveStartedAt,
+                    processorCount: ProcessInfo.processInfo.activeProcessorCount
                 )
-            )
-            return
+                self.drain()
+            }
+            drain()
         }
+        let wake = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.settleWake = nil
+            self.settled = true
+            if immediate {
+                self.drain()
+            } else {
+                if plan.needsFullResolutionRefinement {
+                    self.operations.addOperation(ImagePreviewOperation(
+                        url: url, processing: responsiveProcessing,
+                        maxDimension: plan.responsiveMaxDimension, pass: .responsive,
+                        progress: progress, completion: completion
+                    ))
+                }
+                self.operations.addOperation(refinement)
+            }
+        }
+        settleWake = wake
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(140), execute: wake)
+    }
 
-        operations.addOperation(
-            ImagePreviewOperation(
-                url: url,
-                processing: responsiveProcessing,
-                maxDimension: plan.responsiveMaxDimension,
-                pass: .responsive, progress: progress,
-                completion: completion
-            )
-        )
-        operations.addOperation(
-            ImagePreviewOperation(
-                url: url,
-                processing: fullResolutionProcessing,
-                maxDimension: 0,
-                pass: .fullResolution, progress: progress,
-                completion: completion
-            )
-        )
+    private var responsiveStartedAt: TimeInterval = 0
+
+    static func restInterval(renderTime: TimeInterval, processorCount: Int) -> TimeInterval {
+        if processorCount <= 4 { return min(max(renderTime * 1.5, 0.045), 0.075) }
+        return renderTime >= 0.030 ? min(renderTime, 0.060) : 0
+    }
+
+    func finishDrag() {
+        guard interactive else { return }
+        nextResponsiveTime = 0
+        flushResponsive = renderingResponsive
+        responsiveWake?.cancel()
+        responsiveWake = nil
+        drain()
+    }
+
+    private func drain() {
+        guard !renderingResponsive else { return }
+        if let pending = pendingResponsive {
+            let remaining = nextResponsiveTime - ProcessInfo.processInfo.systemUptime
+            if remaining > 0 {
+                guard responsiveWake == nil else { return }
+                let wake = DispatchWorkItem { [weak self] in
+                    self?.responsiveWake = nil
+                    self?.drain()
+                }
+                responsiveWake = wake
+                DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: wake)
+                return
+            }
+            pendingResponsive = nil
+            flushResponsive = false
+            renderingResponsive = true
+            responsiveStartedAt = ProcessInfo.processInfo.systemUptime
+            operations.addOperation(pending)
+        } else if settled, let fullResolution {
+            // Keep the reference so the next edit can cancel this refinement.
+            settled = false
+            operations.addOperation(fullResolution)
+        }
     }
 
     func cancel() {
         operations.cancelAllOperations()
+        responsiveWake?.cancel()
+        settleWake?.cancel()
+        responsiveWake = nil
+        settleWake = nil
+        pendingResponsive = nil
+        fullResolution = nil
+        interactive = false
+        renderingResponsive = false
+        settled = false
+        nextResponsiveTime = 0
+        flushResponsive = false
     }
 }
 
