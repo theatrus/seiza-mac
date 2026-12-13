@@ -1564,24 +1564,31 @@ enum SeizaCore {
             }
         }
         guard let handle else { throw cabiError(&errorPointer) }
-        defer { seiza_rendered_image_free(handle) }
+        var providerOwnsHandle = false
+        defer { if !providerOwnsHandle { seiza_rendered_image_free(handle) } }
 
         let width = Int(seiza_rendered_image_width(handle))
         let height = Int(seiza_rendered_image_height(handle))
         let byteCount = seiza_rendered_image_rgba_length(handle)
         guard
-            width > 0,
-            height > 0,
-            byteCount == width * height * 4,
+            byteCount > 0,
             let bytes = seiza_rendered_image_rgba(handle),
             let metadataBytes = seiza_rendered_image_metadata_json(handle)
         else {
             throw SeizaCoreError.invalidCABIResponse
         }
 
-        let data = Data(bytes: bytes, count: byteCount)
-        guard let image = makeRGBA8Image(data: data, width: width, height: height)
-        else {
+        // Core Graphics retains the native buffer for the lifetime of the image.
+        guard let provider = CGDataProvider(
+            dataInfo: UnsafeMutableRawPointer(handle), data: bytes, size: byteCount,
+            releaseData: { info, _, _ in
+                if let info { seiza_rendered_image_free(OpaquePointer(info)) }
+            }
+        ) else {
+            throw SeizaCoreError.invalidCABIResponse
+        }
+        providerOwnsHandle = true
+        guard let image = makeRGBA8Image(provider: provider, byteCount: byteCount, width: width, height: height) else {
             throw SeizaCoreError.invalidCABIResponse
         }
         let metadataData = Data(bytes: metadataBytes, count: strlen(metadataBytes))
@@ -1597,15 +1604,28 @@ enum SeizaCore {
         height: Int,
         shouldInterpolate: Bool = true
     ) -> CGImage? {
-        guard width > 0, height > 0, data.count == width * height * 4,
-            let provider = CGDataProvider(data: data as CFData)
-        else { return nil }
+        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+        return makeRGBA8Image(provider: provider, byteCount: data.count, width: width, height: height,
+            shouldInterpolate: shouldInterpolate)
+    }
+
+    static func makeRGBA8Image(
+        provider: CGDataProvider,
+        byteCount: Int,
+        width: Int,
+        height: Int,
+        shouldInterpolate: Bool = true
+    ) -> CGImage? {
+        let rowBytes = width.multipliedReportingOverflow(by: 4)
+        let expectedBytes = rowBytes.partialValue.multipliedReportingOverflow(by: height)
+        guard width > 0, height > 0, !rowBytes.overflow, !expectedBytes.overflow,
+              expectedBytes.partialValue == byteCount else { return nil }
         return CGImage(
             width: width,
             height: height,
             bitsPerComponent: 8,
             bitsPerPixel: 32,
-            bytesPerRow: width * 4,
+            bytesPerRow: rowBytes.partialValue,
             space: CGColorSpace(name: CGColorSpace.sRGB)!,
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
             provider: provider,
