@@ -19,7 +19,7 @@ final class CatalogSetupController: ObservableObject {
 
     private var statusGeneration = 0
 
-    func refreshStatus() {
+    func refreshStatus(preservingSetupError: Bool = false) {
         statusGeneration &+= 1
         let generation = statusGeneration
         let catalogURL = CatalogAccess.resolve()
@@ -48,9 +48,9 @@ final class CatalogSetupController: ObservableObject {
                     self.distanceStatus = status.1
                     self.installedPresets = status.2
                     self.matchingPreset = status.3
-                    self.errorMessage = nil
+                    if !preservingSetupError { self.errorMessage = nil }
                 case .failure(let error):
-                    self.errorMessage = error.localizedDescription
+                    if !preservingSetupError { self.errorMessage = error.localizedDescription }
                 }
             }
         }
@@ -95,6 +95,10 @@ final class CatalogSetupController: ObservableObject {
                 case .failure(let error):
                     if self.progress?.phase == .manifest { self.progress = nil }
                     self.errorMessage = error.localizedDescription
+                    if preset == .parallaxDistances {
+                        if (self.progress?.filesCompleted ?? 0) > 0 { self.installVersion += 1 }
+                        self.refreshStatus(preservingSetupError: true)
+                    }
                 }
             }
         }
@@ -270,7 +274,7 @@ struct SettingsView: View {
 
                 HStack {
                     Spacer()
-                    Button(action: setup.refreshStatus) {
+                    Button(action: { setup.refreshStatus() }) {
                         HStack(spacing: 6) {
                             if setup.isRefreshing {
                                 ProgressView()

@@ -97,12 +97,3 @@ jobs:
             dist/Seiza-development.dmg \
             development
           hdiutil verify dist/Seiza-development.dmg
-
-      - name: Upload the Gaia DR4 development DMG
-        if: github.event_name == 'pull_request' && github.head_ref == 'codex/seiza-0.72-dr4-prebuild'
-        uses: actions/upload-artifact@v7
-        with:
-          name: seiza-mac-dr4-prebuild
-          path: dist/Seiza-development.dmg
-          compression-level: 0
-          if-no-files-found: error
