@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import Sparkle
@@ -1160,6 +1161,30 @@ final class ImageSamplingTests: XCTestCase {
             shouldInterpolate: false
         ))
         XCTAssertFalse(unfiltered.shouldInterpolate)
+    }
+
+    func testFullResolutionMosaicCanDrawAndSampleItsLastPixel() throws {
+        let width = 21_790
+        let height = 29_265
+        let length = width * height * 4
+        XCTAssertGreaterThan(length, Int(Int32.max))
+        // The mapping reserves the same address range as the mosaic while only
+        // committing the trailing page used by this test.
+        guard let pixels = mmap(nil, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0),
+              pixels != MAP_FAILED else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ENOMEM) }
+        pixels.storeBytes(of: UInt8(255), toByteOffset: length - 4, as: UInt8.self)
+        pixels.storeBytes(of: UInt8(255), toByteOffset: length - 1, as: UInt8.self)
+        guard let provider = CGDataProvider(dataInfo: nil, data: pixels, size: length, releaseData: { _, data, bytes in
+            _ = munmap(UnsafeMutableRawPointer(mutating: data), bytes)
+        }) else {
+            _ = munmap(pixels, length)
+            return XCTFail("Could not create a provider for the mosaic.")
+        }
+        let mosaic = try XCTUnwrap(SeizaCore.makeRGBA8Image(provider: provider, byteCount: length, width: width, height: height))
+        XCTAssertEqual(mosaic.width, width)
+        XCTAssertEqual(mosaic.height, height)
+        let sample = try XCTUnwrap(ImagePixelSampler.normalizedLuminance(image: mosaic, x: width - 1, y: height - 1, radius: 0))
+        XCTAssertEqual(sample, 0.2126, accuracy: 0.0001)
     }
 
     func testNativeThumbnailReductionAveragesFineNoise() throws {

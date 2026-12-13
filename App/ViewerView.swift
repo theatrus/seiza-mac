@@ -3360,19 +3360,34 @@ enum ImagePixelSampler {
               image.bitsPerPixel == 32,
               image.alphaInfo == .last || image.alphaInfo == .premultipliedLast,
               (0..<image.width).contains(x),
-              (0..<image.height).contains(y),
-              let data = image.dataProvider?.data,
-              let bytes = CFDataGetBytePtr(data) else { return nil }
+              (0..<image.height).contains(y) else { return nil }
 
-        let byteCount = CFDataGetLength(data)
+        let left = x - min(x, radius)
+        let right = x + min(image.width - 1 - x, radius)
+        let top = y - min(y, radius)
+        let bottom = y + min(image.height - 1 - y, radius)
+        let width = right - left + 1
+        let height = bottom - top + 1
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        // Read the sample region without asking the provider to copy the full mosaic.
+        guard let cropped = image.cropping(to: CGRect(x: left, y: top, width: width, height: height)),
+              let space = image.colorSpace,
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                  bytesPerRow: 0, space: space, bitmapInfo: bitmapInfo),
+              let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        context.interpolationQuality = .none
+        context.setBlendMode(.copy)
+        context.draw(cropped, in: CGRect(x: 0, y: 0, width: width, height: height))
+
         var samples: [Double] = []
-        for sampleY in max(y - radius, 0)...min(y + radius, image.height - 1) {
-            for sampleX in max(x - radius, 0)...min(x + radius, image.width - 1) {
-                let offset = sampleY * image.bytesPerRow + sampleX * 4
-                guard offset + 2 < byteCount else { return nil }
-                let red = Double(bytes[offset]) / 255
-                let green = Double(bytes[offset + 1]) / 255
-                let blue = Double(bytes[offset + 2]) / 255
+        for row in 0..<height {
+            for column in 0..<width {
+                let offset = row * context.bytesPerRow + column * 4
+                let alpha = bytes[offset + 3]
+                let scale = image.alphaInfo == .last && alpha > 0 ? Double(alpha) : 255
+                let red = min(1, Double(bytes[offset]) / scale)
+                let green = min(1, Double(bytes[offset + 1]) / scale)
+                let blue = min(1, Double(bytes[offset + 2]) / scale)
                 samples.append(0.2126 * red + 0.7152 * green + 0.0722 * blue)
             }
         }
