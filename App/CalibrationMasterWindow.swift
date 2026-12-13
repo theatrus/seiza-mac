@@ -54,7 +54,10 @@ struct StackCountRow: View {
         accessURLs += urls.filter { !accessURLs.contains($0) }
     }
 
-    func choose(_ kind: StackFrameImportKind, reportUnknownLights: Bool = true) async throws -> Result? {
+    func choose(
+        _ kind: StackFrameImportKind, reportUnknownLights: Bool = true,
+        existingKind: StackInputSelection.Kind = .empty
+    ) async throws -> Result? {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = kind == .folder
         panel.canChooseFiles = kind != .folder
@@ -91,7 +94,7 @@ struct StackCountRow: View {
             }
         }
         let images = scan.images
-        let frames = try await classify(images, reportUnknownLights: reportUnknownLights)
+        let frames = try await classify(images, reportUnknownLights: reportUnknownLights, existingKind: existingKind)
         var result = Result(sources: images, frames: frames)
         result.frames.notes += scan.issues.map { issue in
             let source = issue.list.map { "\($0.lastPathComponent):\(issue.line ?? 0)" }
@@ -103,10 +106,15 @@ struct StackCountRow: View {
         return result
     }
 
-    func classify(_ images: [URL], reportUnknownLights: Bool = true) async throws -> StackInputSelection {
+    func classify(
+        _ images: [URL], reportUnknownLights: Bool = true,
+        existingKind: StackInputSelection.Kind = .empty
+    ) async throws -> StackInputSelection {
         let access = accessURLs
         let worker = Task.detached(priority: .userInitiated) {
-            try StackInputService.classify(images, accessURLs: access, reportUnknownLights: reportUnknownLights)
+            try StackInputService.classify(
+                images, accessURLs: access, reportUnknownLights: reportUnknownLights, existingKind: existingKind
+            )
         }
         return try await withTaskCancellationHandler {
             try await worker.value
@@ -308,7 +316,7 @@ private struct CalibrationMasterView: View {
             picking = true
             defer { picking = false }
             do {
-                let initial = try await importer.classify(urls, reportUnknownLights: false)
+                let initial = try await importer.classify(urls, reportUnknownLights: false, existingKind: .exposures)
                 try Task.checkCancellation()
                 append(initial, sources: urls)
             } catch is CancellationError { }
@@ -336,7 +344,9 @@ private struct CalibrationMasterView: View {
         Task { @MainActor in
             defer { picking = false }
             do {
-                if let result = try await importer.choose(choice, reportUnknownLights: false) { append(result.frames, sources: result.sources) }
+                if let result = try await importer.choose(choice, reportUnknownLights: false, existingKind: .exposures) {
+                    append(result.frames, sources: result.sources)
+                }
             } catch { failed = true; notice = error.localizedDescription }
         }
     }

@@ -79,15 +79,22 @@ image puts filter stacks onto one common fixed grid while each channel retains
 its own brightness scale.
 
 **Expanded Mosaic** plans bounds from the full selected light list and retains
-panel edges. The first ordered light anchors geometry and brightness; automatic
+panel edges. The first ordered light anchors geometry and brightness. Automatic
 reference selection can choose the anchor. The planner starts empty, so every
 light, including the anchor, is integrated exactly once. Results report canvas
 size, native planning notes and any measured lens correction.
 
-The canvas limit is in millions of samples: pixels times channels. Native peak
-working memory is approximately 40 bytes per sample, so the default 256 million
-samples can require about 10 GB. Lower the ceiling on smaller-memory Macs.
-Exceeding it fails planning before output is written.
+Import prestacked **Master Light** panels together in a separate stack. Seiza
+keeps them separate from raw light and calibration imports. A batch of solved
+panels suggests a central reference when every panel has sky coordinates. You
+can select a different reference in Stack.
+
+**Automatic Canvas Memory Limit** estimates available RAM before each mosaic
+from free and inactive pages. It reserves 25% and budgets about 40 bytes per
+sample, up to 1,024 million samples. Each pixel uses one sample per channel.
+To enter a ceiling manually, turn off the automatic limit under
+**Registration and Canvas Limits**. The planner rejects a canvas beyond the
+ceiling before writing the output.
 
 The initial minimum overlap is 60% for fixed grids and 5% for expanded canvases.
 Editing the overlap explicitly preserves that value across canvas switches.

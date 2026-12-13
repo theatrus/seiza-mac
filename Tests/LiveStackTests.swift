@@ -2134,6 +2134,52 @@ final class LiveStackFilterSessionTests: XCTestCase {
 }
 
 final class MosaicStackingBoundaryTests: XCTestCase {
+    func testAutomaticCanvasBudgetReservesMemoryAndCapsLargeMachines() throws {
+        XCTAssertNil(ImageStackOptions().maximumCanvasMegasamples)
+        XCTAssertEqual(try MosaicCanvasBudget.automaticLimit(availableBytes: 8_000_000_000), 150)
+        XCTAssertEqual(try MosaicCanvasBudget.automaticLimit(availableBytes: 16_000_000_000), 300)
+        XCTAssertEqual(try MosaicCanvasBudget.automaticLimit(availableBytes: 64_000_000_000), 1_024)
+        XCTAssertThrowsError(try MosaicCanvasBudget.automaticLimit(availableBytes: 50_000_000))
+    }
+
+    func testPrestackedPanelsStaySeparateAcrossImportsAndPreferACentralReference() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func image(_ name: String, cards: [String]) throws -> URL {
+            try SyntheticFrame.write(width: 4, height: 4, values: [Int16](repeating: 100, count: 16),
+                cards: cards, directory: root, name: name + ".fits")
+        }
+        let master = ["IMAGETYP= 'MASTER LIGHT'", "SEIZAMST=                    T"]
+        func panel(_ name: String, ra: Double) throws -> URL {
+            try image(name, cards: master + ["CTYPE1  = 'RA---TAN'", "CTYPE2  = 'DEC--TAN'",
+                String(format: "CRVAL1  = %20.5f", ra), "CRVAL2  =                  0.0"])
+        }
+        let west = try panel("west", ra: 358)
+        let east = try panel("east", ra: 2)
+        let center = try panel("center", ra: 0)
+        let unsolved = try image("unsolved", cards: master)
+        let light = try image("raw", cards: ["IMAGETYP= 'LIGHT'"])
+        let bias = try image("bias", cards: ["IMAGETYP= 'BIAS'"])
+
+        var panels = try StackInputService.classify([west, east, center])
+        XCTAssertEqual(panels.kind, .panels)
+        XCTAssertEqual(panels.lights, [center, west, east])
+        XCTAssertEqual(try StackInputService.classify([west, unsolved, center]).lights, [west, unsolved, center])
+        let newPanels = try StackInputService.classify([unsolved, light, bias], existingKind: panels.kind)
+        XCTAssertEqual(newPanels.lights, [unsolved])
+        XCTAssertTrue(newPanels.calibration.isEmpty)
+        XCTAssertEqual(newPanels.notes.count, 2)
+        panels.append(newPanels)
+        XCTAssertEqual(panels.lights, [center, west, east, unsolved])
+
+        let mixed = try StackInputService.classify([light, west, bias])
+        XCTAssertEqual(mixed.kind, .exposures)
+        XCTAssertEqual(mixed.lights, [light])
+        XCTAssertEqual(mixed.calibration, [bias])
+        XCTAssertTrue(try StackInputService.classify([east], existingKind: mixed.kind).lights.isEmpty)
+    }
+
     func testExpandedPlannerStartsEmptyIntegratesAnchorOnceAndPreservesSources() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -2154,7 +2200,7 @@ final class MosaicStackingBoundaryTests: XCTestCase {
             options.minimumOverlap = 0.05
             options.normalization = .none
             options.rejection = .none
-            options.maximumCanvasMegasamples = 1
+            options.maximumCanvasMegasamples = gpu ? 1 : nil
             let output = root.appendingPathComponent("out-\(gpu).fits")
             let result = try ImageStackEngine.stack(request: ImageStackRequest(inputs: [first, second], output: output,
                 options: options, calibration: ImageStackCalibration()), cancellation: ImageStackCancellation(), progress: { _ in })
