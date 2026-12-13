@@ -2002,6 +2002,65 @@ final class RenderBoundaryTests: XCTestCase {
     }
 
     @MainActor
+    func testFullRenderCompletesWhileItsThumbnailIsSuspended() async throws {
+        let url = try writeSyntheticFITS(width: 8, height: 8, values: (0..<64).map { Int16($0) })
+        defer { try? FileManager.default.removeItem(at: url) }
+        let processing = SeizaCore.initialProcessing(for: url)
+        let thumbnailReady = expectation(description: "Selected frame supplies the queued thumbnail")
+        let frameReady = expectation(description: "Full frame completes without resuming thumbnail work")
+        ImageRenderQueue.suspendThumbnailWork()
+        defer { ImageRenderQueue.resumeThumbnailWork() }
+
+        ImageRenderQueue.renderThumbnail(url: url, processing: processing) { thumbnail in
+            XCTAssertNotNil(thumbnail)
+            thumbnailReady.fulfill()
+        }
+        ImageRenderQueue.renderFull(url: url, processing: processing) { result in
+            XCTAssertNotNil(try? result.get())
+            frameReady.fulfill()
+        }
+        await fulfillment(of: [thumbnailReady, frameReady], timeout: 5)
+    }
+
+    @MainActor
+    func testPreviousFrameReuseRequiresTheSameSourceAndRecipe() async throws {
+        let url = try writeSyntheticFITS(width: 8, height: 8, values: (0..<64).map { Int16($0) })
+        defer { try? FileManager.default.removeItem(at: url) }
+        let processing = SeizaCore.initialProcessing(for: url)
+        let rendered = try SeizaCore.render(url: url, processing: processing)
+        let stamp = try SkySourceStamp.capture(url)
+        let cached = PreviousImageCache.Frame(url: url, processing: processing, stamp: stamp, rendered: rendered)
+
+        let cacheHit = expectation(description: "The verified previous frame is reused")
+        ImageRenderQueue.renderFull(url: url, processing: processing, reusing: cached) { result in
+            XCTAssertTrue((try? result.get().rendered.image) === rendered.image)
+            cacheHit.fulfill()
+        }
+        await fulfillment(of: [cacheHit], timeout: 5)
+
+        let replacement = try writeSyntheticFITS(width: 8, height: 8, values: (100..<164).map { Int16($0) })
+        defer { try? FileManager.default.removeItem(at: replacement) }
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.moveItem(at: replacement, to: url)
+        let freshStamp = try SkySourceStamp.capture(url)
+        XCTAssertNotEqual(stamp, freshStamp)
+        XCTAssertFalse(cached.matches(url: url, processing: processing, stamp: freshStamp))
+        let changedRecipe = FITSImageProcessingConfiguration(
+            stretchStack: FITSStretchStack(stages: [.identity]), extractsBackground: false
+        )
+        XCTAssertFalse(cached.matches(url: url, processing: changedRecipe, stamp: stamp))
+
+        let cacheMiss = expectation(description: "The replacement file renders again")
+        ImageRenderQueue.renderFull(url: url, processing: processing, reusing: cached) { result in
+            let frame = try? result.get()
+            XCTAssertEqual(frame?.stamp, freshStamp)
+            XCTAssertFalse(frame?.rendered.image === rendered.image)
+            cacheMiss.fulfill()
+        }
+        await fulfillment(of: [cacheMiss], timeout: 5)
+    }
+
+    @MainActor
     private func waitUntil(
         _ description: String,
         timeout: Duration = .seconds(5),

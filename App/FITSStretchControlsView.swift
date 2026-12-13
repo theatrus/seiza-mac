@@ -30,7 +30,6 @@ struct FITSStretchControlsView: View {
 
     @State private var saveTask: Task<Void, Never>?
     @State private var saveError: String?
-    @State private var previewTask: Task<Void, Never>?
     @State private var handledDismissal = false
     @State private var retainedBackground = FITSBackgroundConfiguration.default
 
@@ -280,7 +279,6 @@ struct FITSStretchControlsView: View {
                 Spacer()
                 if saveTask != nil { ProgressView("Applying processing…").controlSize(.small) }
                 Button("Save Changes") {
-                    previewTask?.cancel()
                     saveTask = Task { @MainActor in
                         defer { saveTask = nil }
                         do {
@@ -301,6 +299,7 @@ struct FITSStretchControlsView: View {
             .padding(12)
         }
         .frame(minWidth: 430, idealWidth: 430)
+        .environment(\.finishStretchDrag, model.finishPreviewDrag)
         .onAppear {
             selectedStageIndex = min(max(selectedStageIndex, 0), stages.count - 1)
             if let background {
@@ -328,7 +327,6 @@ struct FITSStretchControlsView: View {
         } message: { Text(saveError ?? "") }
         .onDisappear {
             saveTask?.cancel()
-            previewTask?.cancel()
             if !handledDismissal {
                 clearPreview()
             }
@@ -706,7 +704,7 @@ struct FITSStretchControlsView: View {
     }
 
     private func schedulePreview() {
-        previewTask?.cancel()
+        guard saveTask == nil else { return }
         guard
             stages.allSatisfy({ $0.validationMessage == nil }),
             background?.validationMessage == nil,
@@ -715,25 +713,25 @@ struct FITSStretchControlsView: View {
             clearPreview()
             return
         }
-        let stack = FITSStretchStack(stages: stages)
-        let backgroundConfiguration = background
-        let deconvolution = deconvolution
-        previewTask = Task {
-            do {
-                try await Task.sleep(for: .milliseconds(140))
-            } catch {
-                return
-            }
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                let selected = model.metadata.map { AIRegion.center(width: $0.width, height: $0.height) }
-                preview(stack, backgroundConfiguration, deconvolution, ai, fullPreview ? nil : (region ?? selected))
-            }
-        }
+        let selected = model.metadata.map { AIRegion.center(width: $0.width, height: $0.height) }
+        preview(FITSStretchStack(stages: stages), background, deconvolution, ai,
+                fullPreview ? nil : (region ?? selected))
+    }
+}
+
+private struct FinishStretchDragKey: EnvironmentKey {
+    static let defaultValue: () -> Void = {}
+}
+
+private extension EnvironmentValues {
+    var finishStretchDrag: () -> Void {
+        get { self[FinishStretchDragKey.self] }
+        set { self[FinishStretchDragKey.self] = newValue }
     }
 }
 
 private struct StretchParameterRow: View {
+    @Environment(\.finishStretchDrag) private var finishStretchDrag
     let title: String
     @Binding var value: Double
     let range: ClosedRange<Double>
@@ -743,7 +741,9 @@ private struct StretchParameterRow: View {
         HStack(spacing: 10) {
             Text(title)
                 .frame(width: 118, alignment: .leading)
-            Slider(value: $value, in: range, step: step)
+            Slider(value: $value, in: range, step: step) { editing in
+                if !editing { finishStretchDrag() }
+            }
             TextField(
                 title,
                 value: $value,

@@ -50,6 +50,77 @@ struct ImagePreviewRenderPlan: Equatable {
     }
 }
 
+/// Stores one previous committed frame per browser with a shared byte limit.
+final class PreviousImageCache {
+    struct Frame {
+        let url: URL
+        let processing: FITSImageProcessingConfiguration
+        let stamp: SkySourceStamp
+        let rendered: RenderedImage
+
+        var byteCount: Int { rendered.image.bytesPerRow * rendered.image.height }
+
+        func matches(url: URL, processing: FITSImageProcessingConfiguration, stamp: SkySourceStamp?) -> Bool {
+            self.url == url && self.processing == processing && self.stamp == stamp
+        }
+    }
+
+    private final class History {
+        let lock = NSLock()
+        let limit: Int
+        var frames: [UUID: Frame] = [:]
+        var order: [UUID] = []
+        var bytes = 0
+        var underPressure = false
+        let pressureSource = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical])
+
+        init() {
+            limit = Int(min(256 * 1024 * 1024, ProcessInfo.processInfo.physicalMemory / 64))
+            pressureSource.setEventHandler { [weak self] in
+                guard let self else { return }
+                self.lock.withLock {
+                    self.underPressure = !self.pressureSource.data.intersection([.warning, .critical]).isEmpty
+                    if self.underPressure {
+                        self.frames.removeAll()
+                        self.order.removeAll()
+                        self.bytes = 0
+                    }
+                }
+            }
+            pressureSource.activate()
+        }
+
+        func remove(_ id: UUID) -> Frame? {
+            guard let frame = frames.removeValue(forKey: id) else { return nil }
+            order.removeAll { $0 == id }
+            bytes -= frame.byteCount
+            return frame
+        }
+    }
+
+    private static let history = History()
+    private let id = UUID()
+
+    func exchange(with current: Frame?) -> Frame? {
+        let history = Self.history
+        return history.lock.withLock {
+            let previous = history.remove(id)
+            guard let current, !history.underPressure, current.byteCount <= history.limit else {
+                return previous
+            }
+            history.frames[id] = current
+            history.order.append(id)
+            history.bytes += current.byteCount
+            while history.bytes > history.limit, let oldest = history.order.first {
+                _ = history.remove(oldest)
+            }
+            return previous
+        }
+    }
+
+    deinit { _ = exchange(with: nil) }
+}
+
 struct FITSLinearProcessingState: Equatable {
     var ai: AIProcessing? = nil
     let background: FITSBackgroundConfiguration?
@@ -159,6 +230,16 @@ final class ImageDocumentModel: ObservableObject {
     private var starAnalysisGeneration = 0
     private var committedImage: CGImage?
     private var committedMetadata: ImageMetadata?
+    private var committedSourceStamp: SkySourceStamp?
+    private var committedProcessing: FITSImageProcessingConfiguration?
+
+    var navigationFrame: PreviousImageCache.Frame? {
+        guard let stamp = committedSourceStamp, let image = committedImage,
+              let metadata = committedMetadata, let processing = committedProcessing,
+              processing == processingConfiguration, processing.ai == nil else { return nil }
+        return .init(url: url, processing: processing, stamp: stamp,
+                     rendered: .init(image: image, metadata: metadata))
+    }
     private var fullResolutionPreview: (
         processing: FITSImageProcessingConfiguration,
         rendered: RenderedImage
@@ -169,7 +250,8 @@ final class ImageDocumentModel: ObservableObject {
         url: URL,
         processingConfiguration: FITSImageProcessingConfiguration? = nil,
         stretchHistory carriedStretchHistory: FITSStretchHistory? = nil,
-        linearProcessingHistory carriedLinearProcessingHistory: FITSLinearProcessingHistory? = nil
+        linearProcessingHistory carriedLinearProcessingHistory: FITSLinearProcessingHistory? = nil,
+        previousFrame: PreviousImageCache.Frame? = nil
     ) {
         self.url = url
         var saved: FITSImageProcessingConfiguration?
@@ -234,7 +316,9 @@ final class ImageDocumentModel: ObservableObject {
                 }
             }
         }
-        load()
+        let reusableFrame = saved == nil && readError == nil && previousFrame?.url == url
+            && previousFrame?.processing == processing ? previousFrame : nil
+        load(reusing: reusableFrame)
         loadFrameProbe()
     }
 
@@ -505,6 +589,7 @@ final class ImageDocumentModel: ObservableObject {
 
         previewGeneration &+= 1
         let generation = previewGeneration
+        let immediate = backgroundConfiguration == nil && deconvolution == nil && ai == nil
         fullResolutionPreview = nil
         isPreviewRendering = true
         previewProgress = nil
@@ -514,6 +599,7 @@ final class ImageDocumentModel: ObservableObject {
             responsiveProcessing: responsiveProcessing,
             fullResolutionProcessing: requestedProcessing,
             plan: renderPlan,
+            immediate: immediate,
             progress: { [weak self] message in
                 DispatchQueue.main.async {
                     guard let self, self.previewGeneration == generation, self.isPreviewRendering else { return }
@@ -521,7 +607,9 @@ final class ImageDocumentModel: ObservableObject {
                 }
             }
         ) { [weak self] pass, result in
-            guard let self, self.previewGeneration == generation else { return }
+            guard let self else { return }
+            let latest = self.previewGeneration == generation
+            guard latest || (immediate && pass == .responsive && self.isPreviewRendering) else { return }
             if pass == .fullResolution {
                 self.isPreviewRendering = false
             }
@@ -535,9 +623,13 @@ final class ImageDocumentModel: ObservableObject {
                     self.fullResolutionPreview = (requestedProcessing, rendered)
                 }
             case .failure(let error):
-                self.previewError = error.localizedDescription
+                if latest { self.previewError = error.localizedDescription }
             }
         }
+    }
+
+    func finishPreviewDrag() {
+        previewRenderer.finishDrag()
     }
 
     func cancelPreview() {
@@ -554,7 +646,7 @@ final class ImageDocumentModel: ObservableObject {
         }
     }
 
-    func load() {
+    func load(reusing previousFrame: PreviousImageCache.Frame? = nil) {
         previewGeneration &+= 1
         previewRenderer.cancel()
         fullResolutionPreview = nil
@@ -568,13 +660,14 @@ final class ImageDocumentModel: ObservableObject {
         let processing = processingConfiguration
         ImageRenderQueue.renderFull(
             url: url,
-            processing: processing
+            processing: processing,
+            reusing: previousFrame
         ) { [weak self] result in
             guard let self, self.loadGeneration == generation else { return }
             switch result {
-            case .success(let rendered):
+            case .success(let frame):
                 self.restoringRecipe = false
-                self.commit(rendered)
+                self.commit(frame.rendered, stamp: frame.stamp, processing: processing)
             case .failure(let error) where self.restoringRecipe:
                 self.restoringRecipe = false
                 self.processingNotice = "Opened with default processing. " + error.localizedDescription
@@ -588,7 +681,13 @@ final class ImageDocumentModel: ObservableObject {
         }
     }
 
-    private func commit(_ rendered: RenderedImage) {
+    private func commit(
+        _ rendered: RenderedImage,
+        stamp: SkySourceStamp? = nil,
+        processing: FITSImageProcessingConfiguration? = nil
+    ) {
+        committedSourceStamp = stamp
+        committedProcessing = processing
         image = rendered.image
         committedImage = rendered.image
         previewImage = nil

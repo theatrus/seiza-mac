@@ -830,7 +830,10 @@ struct StarAnalysisOverlayView: View {
         context: inout GraphicsContext
     ) {
         let font = Font.system(size: fontSize, weight: weight).monospacedDigit()
-        let shadow = Text(string).font(font).foregroundColor(Style.labelShadow)
+        var shadow = context.resolve(Text(string).font(font))
+        shadow.shading = .color(Style.labelShadow)
+        var foreground = shadow
+        foreground.shading = .color(color)
         for offset in [
             CGPoint(x: -1, y: -1), CGPoint(x: 0, y: -1), CGPoint(x: 1, y: -1),
             CGPoint(x: -1, y: 0), CGPoint(x: 1, y: 0),
@@ -841,9 +844,6 @@ struct StarAnalysisOverlayView: View {
                 at: CGPoint(x: point.x + offset.x, y: point.y + offset.y),
                 anchor: anchor)
         }
-        context.draw(
-            Text(string).font(font).foregroundColor(color),
-            at: point,
-            anchor: anchor)
+        context.draw(foreground, at: point, anchor: anchor)
     }
 }

@@ -164,6 +164,7 @@ struct ViewerView: View {
 
     @State private var selectedIndex: Int
     @State private var model: ImageDocumentModel
+    @State private var previousImages = PreviousImageCache()
     @State private var showInspector = false
     @State private var showImageBrowser: Bool
     @State private var isDropTarget = false
@@ -322,12 +323,14 @@ struct ViewerView: View {
         let processing = carriesProcessing ? model.processingConfiguration : nil
         let stretchHistory = carriesProcessing ? model.stretchHistory : nil
         let linearProcessingHistory = carriesProcessing ? model.linearProcessingHistory : nil
+        let previousFrame = previousImages.exchange(with: carriesProcessing ? model.navigationFrame : nil)
         selectedIndex = index
         model = ImageDocumentModel(
             url: urls[index],
             processingConfiguration: processing,
             stretchHistory: stretchHistory,
-            linearProcessingHistory: linearProcessingHistory
+            linearProcessingHistory: linearProcessingHistory,
+            previousFrame: carriesProcessing ? previousFrame : nil
         )
         onSelectionChange(urls[index])
     }
@@ -607,24 +610,11 @@ private final class ImageThumbnailModel: ObservableObject {
     @Published private(set) var failed = false
 
     init(url: URL) {
-        if let cached = ImageThumbnailCache.memoryImage(for: url) {
-            image = cached
-            return
-        }
-
-        ImageThumbnailCache.load(for: url) { [weak self] cached in
-            if let cached {
-                DispatchQueue.main.async {
-                    self?.image = cached
-                }
-                return
-            }
-            ImageThumbnailCache.render(for: url) { [weak self] thumbnail in
-                if let thumbnail {
-                    self?.image = thumbnail
-                } else {
-                    self?.failed = true
-                }
+        ImageThumbnailCache.loadOrRender(for: url) { [weak self] thumbnail in
+            if let thumbnail {
+                self?.image = thumbnail
+            } else {
+                self?.failed = true
             }
         }
     }
@@ -1720,7 +1710,13 @@ private struct ImagePageView: View {
                                 showsDetectedStars: showDetectedStars,
                                 showsFieldStars: showFieldStars,
                                 showsFieldCenter: showFieldCenter,
-                                hiddenDeepSkyCatalogs: hiddenDeepSkyCatalogs
+                                hiddenDeepSkyCatalogs: hiddenDeepSkyCatalogs,
+                                labelViewport: CGRect(
+                                    x: effectiveOrigin.x - metrics.imageOrigin.x,
+                                    y: effectiveOrigin.y - metrics.imageOrigin.y,
+                                    width: geometry.size.width,
+                                    height: geometry.size.height
+                                )
                             )
                             .frame(width: metrics.imageSize.width, height: metrics.imageSize.height)
                             .allowsHitTesting(false)
@@ -2471,6 +2467,7 @@ private struct SolveOverlayView: View {
     let showsFieldStars: Bool
     let showsFieldCenter: Bool
     let hiddenDeepSkyCatalogs: Set<DeepSkyCatalog>
+    var labelViewport: CGRect? = nil
     var rendersAsynchronously = true
 
     var body: some View {
@@ -2619,6 +2616,7 @@ private struct SolveOverlayView: View {
                             at: labelPosition,
                             color: color,
                             fontSize: fontSize,
+                            viewport: labelViewport,
                             context: &context
                         )
                     }
@@ -2946,8 +2944,10 @@ private struct SolveOverlayView: View {
         context: inout GraphicsContext
     ) {
         let font = Font.system(size: fontSize, weight: .medium, design: .monospaced)
-        let halo = Text(value).font(font).foregroundStyle(Style.labelHalo)
-        let foreground = Text(value).font(font).foregroundStyle(Style.gridLabel)
+        var halo = context.resolve(Text(value).font(font))
+        halo.shading = .color(Style.labelHalo)
+        var foreground = halo
+        foreground.shading = .color(Style.gridLabel)
         let radius = max(fontSize * 0.05, 0.5)
         for offset in [
             CGSize(width: -radius, height: 0),
@@ -3108,12 +3108,26 @@ private struct SolveOverlayView: View {
         color: Color,
         fontSize: CGFloat,
         anchor: UnitPoint = .center,
+        viewport: CGRect? = nil,
         context: inout GraphicsContext
     ) {
         let font = Font.system(size: fontSize, weight: .regular)
-        let halo = Text(value).font(font).foregroundStyle(Style.labelHalo)
-        let foreground = Text(value).font(font).foregroundStyle(color)
+        var halo = context.resolve(Text(value).font(font))
         let radius = max(fontSize * 0.05, 0.5)
+        if let viewport {
+            let size = halo.measure(in: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
+            let bounds = CGRect(
+                x: point.x - size.width * anchor.x, y: point.y - size.height * anchor.y,
+                width: size.width, height: size.height
+            )
+            // The measured layout can differ from glyph edges. Include room
+            // for overhang, the halo, and antialiasing before culling.
+            let margin = fontSize + radius + 1
+            guard viewport.intersects(bounds.insetBy(dx: -margin, dy: -margin)) else { return }
+        }
+        halo.shading = .color(Style.labelHalo)
+        var foreground = halo
+        foreground.shading = .color(color)
         for offset in [
             CGSize(width: -radius, height: 0),
             CGSize(width: radius, height: 0),
