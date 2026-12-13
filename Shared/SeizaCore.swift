@@ -113,6 +113,22 @@ enum CatalogSetupPreset: UInt32, CaseIterable, Identifiable {
         return root.appendingPathComponent(defaultSubdirectory, isDirectory: true)
     }
 
+    /// The Gaia DR4 set that keeps the depth of what is already installed, so
+    /// moving to DR4 never trades a deeper catalog for the G≤13 default.
+    static func matchingInstalledBase(root: URL, usesDefaultDirectory: Bool) -> CatalogSetupPreset {
+        func has(_ preset: CatalogSetupPreset) -> Bool {
+            preset.isInstalled(root: root, usesDefaultDirectory: usesDefaultDirectory)
+        }
+        if has(.gaiaDr4SolverG20) || has(.gaiaDr3Deep) { return .gaiaDr4SolverG20 }
+        if has(.gaiaDr4G17) { return .gaiaDr4G17 }
+        guard has(.gaiaDr4Solver) || has(.gaiaDr3Standard) else { return .gaiaDr4 }
+        // The solver-only set has no distances or colour calibration data.
+        let usesMoreThanSolving = has(.gaiaDr4) || ["star-distances.bin", "stars-gaia-photometry.bin"].contains {
+            FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path)
+        }
+        return usesMoreThanSolving ? .gaiaDr4G17 : .gaiaDr4Solver
+    }
+
     func isInstalled(root: URL, usesDefaultDirectory: Bool) -> Bool {
         let folder = destination(root: root, usesDefaultDirectory: usesDefaultDirectory)
         return identifyingFiles.allSatisfy {

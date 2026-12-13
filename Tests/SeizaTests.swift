@@ -2900,6 +2900,29 @@ final class CatalogSetupPayloadTests: XCTestCase {
         XCTAssertFalse(CatalogSetupPreset.gaiaDr4G17.isInstalled(root: root, usesDefaultDirectory: true))
     }
 
+    func testSuggestedDr4SetKeepsTheInstalledDepth() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func add(_ names: [String], to folder: URL) throws {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for name in names { try Data().write(to: folder.appendingPathComponent(name)) }
+        }
+        func suggestion() -> CatalogSetupPreset {
+            CatalogSetupPreset.matchingInstalledBase(root: root, usesDefaultDirectory: true)
+        }
+        XCTAssertEqual(suggestion(), .gaiaDr4)
+        try add(CatalogSetupPreset.gaiaDr3Standard.identifyingFiles, to: root)
+        XCTAssertEqual(suggestion(), .gaiaDr4Solver)
+        try add(["star-distances.bin"], to: root)
+        XCTAssertEqual(suggestion(), .gaiaDr4G17)
+        // Installing the G≤13 set beside a G≤17 base still suggests G≤17.
+        try add(CatalogSetupPreset.gaiaDr4.identifyingFiles, to: root.appendingPathComponent("gaia-dr4"))
+        XCTAssertEqual(suggestion(), .gaiaDr4G17)
+        try add(CatalogSetupPreset.gaiaDr3Deep.identifyingFiles, to: root)
+        XCTAssertEqual(suggestion(), .gaiaDr4SolverG20)
+    }
+
     func testDistanceCoverageRequiresAUsableDatabaseWithSufficientDepth() throws {
         let data = Data(#"{"directory":"/tmp/catalogs","stars":{"available":true,"maxMagnitude":17.0,"starCount":12500000},"objects":{"available":true}}"#.utf8)
         let status = try JSONDecoder().decode(DistanceCatalogStatus.self, from: data)

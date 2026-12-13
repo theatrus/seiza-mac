@@ -8,6 +8,8 @@ final class CatalogSetupController: ObservableObject {
     @Published private(set) var status: CatalogStatus?
     @Published private(set) var distanceStatus: DistanceCatalogStatus?
     @Published private(set) var installedPresets: Set<CatalogSetupPreset> = []
+    /// The DR4 set as deep as the catalogs already installed; nil until the first status check.
+    @Published private(set) var matchingPreset: CatalogSetupPreset?
     @Published private(set) var activePreset: CatalogSetupPreset?
     @Published private(set) var installVersion = 0
     @Published private(set) var progress: CatalogSetupProgress?
@@ -34,7 +36,8 @@ final class CatalogSetupController: ObservableObject {
                 let installed = Set(CatalogSetupPreset.allCases.filter {
                     $0.isInstalled(root: root, usesDefaultDirectory: catalogURL == nil)
                 })
-                return (status, distances, installed)
+                let matching = CatalogSetupPreset.matchingInstalledBase(root: root, usesDefaultDirectory: catalogURL == nil)
+                return (status, distances, installed, matching)
             }
             DispatchQueue.main.async {
                 guard let self, self.statusGeneration == generation else { return }
@@ -44,6 +47,7 @@ final class CatalogSetupController: ObservableObject {
                     self.status = status.0
                     self.distanceStatus = status.1
                     self.installedPresets = status.2
+                    self.matchingPreset = status.3
                     self.errorMessage = nil
                 case .failure(let error):
                     self.errorMessage = error.localizedDescription
@@ -151,7 +155,8 @@ struct SettingsView: View {
     @AppStorage("gpuPlanningBudgetMiB") private var gpuPlanningBudgetMiB = 0
     @AppStorage("useGpuForStacking") private var useGpuForStacking = true
     @StateObject private var setup = CatalogSetupController.shared
-    @State private var preset = CatalogSetupPreset.gaiaDr4
+    @State private var preset = CatalogSetupController.shared.matchingPreset ?? .gaiaDr4
+    @State private var presetWasChosen = false
     @State private var selectionError: String?
     @StateObject private var rcAstro = RcAstroSettings.shared
     @State private var rcAstroError: String?
@@ -281,7 +286,13 @@ struct SettingsView: View {
             }
 
             Section("Catalog setup") {
-                Picker("Package", selection: $preset) {
+                Picker("Package", selection: Binding(
+                    get: { preset },
+                    set: {
+                        preset = $0
+                        presetWasChosen = true
+                    }
+                )) {
                     ForEach(CatalogSetupPreset.allCases) { preset in
                         Text(preset.title).tag(preset)
                     }
@@ -344,6 +355,10 @@ struct SettingsView: View {
         .frame(minHeight: 500)
         .onAppear {
             setup.refreshStatus()
+        }
+        .onChange(of: setup.matchingPreset) { _, matching in
+            // Start on the set that matches what is installed, until the user picks one.
+            if let matching, !presetWasChosen, !setup.isRunning { preset = matching }
         }
     }
 
