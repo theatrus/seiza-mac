@@ -23,9 +23,13 @@ struct CatalogStatus: Decodable, Equatable {
 }
 
 enum CatalogSetupPreset: UInt32, CaseIterable, Identifiable {
-    case standardBlind = 0
-    case deepestBlind = 1
-    case all = 2
+    case gaiaDr4 = 0
+    case gaiaDr4G17 = 6
+    case gaiaDr4Solver = 7
+    case gaiaDr4SolverG20 = 8
+    case gaiaDr3Standard = 5
+    case gaiaDr3Deep = 1
+    case gaiaDr3All = 2
     // App-owned selection, dispatched to the Mac adapter, never upstream's enum.
     case parallaxDistances = 100
 
@@ -33,23 +37,35 @@ enum CatalogSetupPreset: UInt32, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .standardBlind: "Standard blind solving"
-        case .deepestBlind: "Deepest blind solving"
-        case .all: "Everything"
+        case .gaiaDr4: "Gaia DR4 (recommended)"
+        case .gaiaDr4G17: "Gaia DR4 All-sky G≤17"
+        case .gaiaDr4Solver: "Gaia DR4 Solver G≤17"
+        case .gaiaDr4SolverG20: "Gaia DR4 Solver G≤20"
+        case .gaiaDr3Standard: "Gaia DR3 Solver G≤17"
+        case .gaiaDr3Deep: "Gaia DR3 Solver G≤20"
+        case .gaiaDr3All: "Gaia DR3 Complete"
         case .parallaxDistances: "Offline parallax distances"
         }
     }
 
     var detail: String {
         switch self {
-        case .standardBlind:
-            "Recommended. G≤17 Gaia stars, blind index, named stars, deep-sky objects, transients, and Solar System bodies."
-        case .deepestBlind:
-            "For the faintest crowded fields. Replaces the standard star catalog with the optional G≤20 catalog (about 9 GB larger)."
-        case .all:
-            "Every published solver and overlay catalog, including both standard and G≤20 data. Intended for development and offline use."
+        case .gaiaDr4:
+            "All-sky G≤13 plate solving, color calibration, offline stellar distances, and sky annotations."
+        case .gaiaDr4G17:
+            "Deeper all-sky solving, color calibration, offline stellar distances, and sky annotations."
+        case .gaiaDr4Solver:
+            "Plate solving with G≤16 patterns and G≤17 verification, plus sky annotations."
+        case .gaiaDr4SolverG20:
+            "Uses the Gaia DR4 G≤16 pattern index with a deeper G≤20 verification catalog and sky annotations."
+        case .gaiaDr3Standard:
+            "The previous Gaia DR3 solver and sky annotations for existing workflows."
+        case .gaiaDr3Deep:
+            "The deeper Gaia DR3 verification catalog, with the same pattern index and sky annotations."
+        case .gaiaDr3All:
+            "The complete legacy Gaia DR3 set, including its solver, photometry, XP spectra, and distance catalogs."
         case .parallaxDistances:
-            "Stellar distances, object distances, and the object catalogue for offline parallax and tours. Reuses existing downloads. Plate solving needs a standard or deepest solving package separately."
+            "Stellar distances, object distances, and the object catalogue for offline parallax and tours. Reuses existing downloads. Plate solving needs a solving package separately."
         }
     }
 }

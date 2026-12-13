@@ -294,6 +294,14 @@ typedef struct SeizaFileRestoration SeizaFileRestoration;
 typedef struct SeizaFlatGroups SeizaFlatGroups;
 
 /*
+ An opaque fusion input: a master on the common grid with its noise
+ spectrum, clipped cores, native scale and PSF. Release it with
+ [`seiza_fusion_input_free`]. [`seiza_fuse`] only reads it, so one input
+ may serve several fusions.
+ */
+typedef struct SeizaFusionInput SeizaFusionInput;
+
+/*
  A whole image and its header, read by [`seiza_read_image`].
  */
 typedef struct SeizaImageFile SeizaImageFile;
@@ -1267,6 +1275,54 @@ char *seiza_gaia_photometry_cone_json(double ra,
                                       char **error_out);
 
 /*
+ Query a regional Gaia DR4 catalog at epoch J2017.5, to Gaia G `max_mag`.
+ Coordinates and radius are in degrees. A query extending outside the
+ catalog's coverage fails. The owned JSON contains `coverage`, `epoch`,
+ `healpixCell` (order and NESTED pixel for a shard, otherwise null),
+ `wavelengthsNm` and `stars` with photometry, parallaxes, GSP-Phot distances
+ and mean XP samples. Free the result or error with [`seiza_string_free`].
+
+ # Safety
+ `catalog_path` must be a valid NUL-terminated path. When non-null,
+ `error_out` must point to writable storage for one pointer.
+ */
+char *seiza_gaia_dr4_catalog_cone_json(const char *catalog_path,
+                                       double ra,
+                                       double dec,
+                                       double radius_deg,
+                                       float max_mag,
+                                       char **error_out);
+
+/*
+ Query local DR4 science and optionally fetch verified regional XP packs for the
+ returned stars. A cell with no published pack still returns its science rows.
+ With fetching enabled this synchronous call should run off the UI thread.
+
+ # Safety
+ Pointer and result ownership follow [`seiza_gaia_dr4_catalog_cone_json`].
+ */
+char *seiza_gaia_dr4_catalog_cone_with_xp_json(const char *catalog_path,
+                                               double ra,
+                                               double dec,
+                                               double radius_deg,
+                                               float max_mag,
+                                               bool fetch_xp,
+                                               char **error_out);
+
+/*
+ Read Gaia DR4 mean XP spectra from the local cache or ESA archive by source ID.
+ Pass a JSON array of integer source IDs. The owned result contains
+ `wavelengthsNm` and `spectra`, keyed by source ID. Sources without XP are
+ omitted. Free the result or error with [`seiza_string_free`]. Run this
+ synchronous call off the UI thread.
+
+ # Safety
+ `source_ids_json` must be a valid NUL-terminated string. When non-null,
+ `error_out` must point to writable storage for one pointer.
+ */
+char *seiza_gaia_dr4_xp_live_json(const char *source_ids_json, char **error_out);
+
+/*
  Read Gaia DR3 photometry within `radius_deg` of `(ra, dec)` (degrees)
  down to G `max_mag` from the local catalog [`seiza_catalog_setup`]
  installs (`stars-gaia-photometry.bin`), for
@@ -1290,6 +1346,25 @@ char *seiza_gaia_photometry_catalog_cone_json(const char *catalog_path,
                                               double radius_deg,
                                               float max_mag,
                                               char **error_out);
+
+/*
+ Render a linear mono star layer into interleaved RGB. WCS is FITS keyword JSON.
+ Options take spectral, whiteBpRp and observationEpoch as for color calibration.
+ Returns owned JSON counts of matched sources, xp and bpRp. Free with seiza_string_free.
+ # Safety
+ Input and output must be disjoint, readable width*height and writable
+ 3*width*height floats. Strings must be NUL-terminated and error_out writable or null.
+ */
+char *seiza_tint_dr4_stars_json(const float *data,
+                                size_t width,
+                                size_t height,
+                                const char *wcs_json,
+                                const char *catalog_path,
+                                const char *options_json,
+                                float amount,
+                                float *out,
+                                size_t out_length,
+                                char **error_out);
 
 /*
  Read the Gaia DR3 XP spectra of the stars on a `width` × `height` image
@@ -1385,6 +1460,40 @@ bool seiza_color_calibration_apply(float *data,
                                    char **error_out);
 
 /*
+ Carry an interleaved linear RGB image, already scaled by
+ [`seiza_color_calibration_apply`], into a calibration's space in place:
+ each pixel goes through `matrix`, the calibration's `matrix` from
+ [`seiza_color_calibrate_json`] as nine floats by rows, and a colour that
+ comes out with a negative channel is brought inside the space toward the
+ gray of its luminance. Pixels with a non-finite sample, and pixels no
+ brighter than the image's noise, keep what the matrix gives them. The
+ noise is measured from the samples, so pass a whole image. `space` is
+ the calibration's `space`: `srgb`, `display_p3` or `rec2020`.
+
+ # Safety
+ `data` must point to `length` writable floats, a multiple of three.
+ `matrix` must point to nine readable floats and `space` to a
+ NUL-terminated UTF-8 string. When non-null, `error_out` must point to
+ writable storage for one pointer.
+ */
+bool seiza_color_calibration_apply_matrix(float *data,
+                                          size_t length,
+                                          const float *matrix,
+                                          const char *space,
+                                          char **error_out);
+
+/*
+ Integrate a Gaia DR4 cone row's `xp` object to CIE XYZ. The result holds
+ `xyz` and the optional `xyzErrorUpperBound`. Free the result or error
+ with [`seiza_string_free`].
+
+ # Safety
+ `xp_json` must be a valid NUL-terminated UTF-8 JSON string. When non-null,
+ `error_out` must point to writable storage for one pointer.
+ */
+char *seiza_gaia_dr4_xp_color_json(const char *xp_json, char **error_out);
+
+/*
  The effective temperature in kelvins of a main sequence star of Gaia
  colour `bp_rp`: the black body a spectral colour calibration takes a
  star without an XP spectrum to be when the `spectral` options' `stars`
@@ -1433,8 +1542,8 @@ bool seiza_color_neutralize_clipped(float *data,
  Gaia colours come from the offline catalog at `catalog_path` (the file
  or the directory that holds it; null looks in the standard places).
  `options_json` is as [`seiza_color_calibrate_json`] takes it; its
- `observationEpoch` applies to `gaia_json` sources only, since the
- catalog's positions are already at its own epoch.
+ `observationEpoch` propagates supplied sources or file-backed DR4 astrometry
+ to the observation year. The legacy photometry file stores fixed positions.
 
  When calibration cannot run, the image is left as it was. Either way
  the call returns owned JSON: `{"schemaVersion": 1, "status":
@@ -3115,13 +3224,15 @@ char *seiza_catalog_status_json(const char *catalog_directory, char **error_out)
 /*
  Downloads and installs a solver-ready Seiza catalog preset.
 
- Preset `0` is the standard G≤17 blind-solving package, `1` is the optional
- G≤20 package, `2` installs every published catalog, `3` installs only
- the Gaia photometry catalog that colour calibration reads, and `4` only
- the Gaia XP spectra catalog that spectral colour calibration predicts
- stars from ([`seiza_gaia_spectra_catalog_json`]). The call is
+ Preset `0` installs the standard Gaia DR4 G≤13 bundle. Gaia DR3 remains
+ available as `5` for the G≤17 blind-solving package, `1` for G≤20,
+ `2` for the full DR3 bundle, `3` for its photometry, and `4` for its XP
+ spectra ([`seiza_gaia_spectra_catalog_json`]). The call is
  synchronous and must run off the UI thread. Progress JSON is valid only for
  the duration of each callback.
+ Preset `6` installs the compact Gaia DR4 G≤17 bundle. Preset `7` installs
+ its solver and annotations, with G≤16 pattern stars and G≤17 verification.
+ Preset `8` pairs the same DR4 index with DR4 G≤20 verification.
 
  This builds its own blocking Tokio runtime for the download, so it must not
  be called from a thread already inside an async runtime; doing so panics,
@@ -3137,6 +3248,20 @@ bool seiza_catalog_setup(const char *catalog_directory,
                          SeizaCatalogSetupProgressCallback progress,
                          void *context,
                          char **error_out);
+
+/*
+ Download a named DR4 regional XP or science file from the shared manifest.
+ Uses the same directory selection, integrity checks and callbacks as G17 setup.
+
+ # Safety
+ `file_name` must point to a NUL-terminated UTF-8 filename. Other pointers
+ and callback lifetimes follow [`seiza_catalog_setup`].
+ */
+bool seiza_catalog_setup_regional_file(const char *catalog_directory,
+                                       const char *file_name,
+                                       SeizaCatalogSetupProgressCallback progress,
+                                       void *context,
+                                       char **error_out);
 
 /*
  Opens and renders an image for the C ABI.
@@ -5124,6 +5249,141 @@ char *seiza_reblur_consistency_json(const SeizaRemainingKernel *kernel,
                                     char **error_out);
 
 /*
+ Puts a master on the common grid for fusion, as
+ `seiza_stacking::FusionInput::prepare` does: resampled from
+ `from_wcs_json` onto an `output_width` × `output_height` grid solved by
+ `to_wcs_json` (both as [`super::seiza_reproject`] takes them), with its
+ noise spectrum measured in its own pixels and carried to the grid, and
+ its clipped cores marked.
+
+ `samples` holds `width * height * channels` interleaved floats (1 or 3
+ channels); a non-finite sample counts as missing. `options_json`, when
+ non-null, is `{"interpolation": "lanczos3" | "bilinear", "saturation":
+ number, "seed": integer, "psfFwhm": number, "psfStamp": {"size": odd,
+ "samples": [...]}}`, every field optional: `saturation` is the master's
+ clipping level in its own units (absent: the largest sample when nine or
+ more lie within 2% of it, else none clipped), and a PSF (FWHM on the
+ grid for a Gaussian, or a stamp on the grid) replaces measuring it from
+ stars.
+
+ Returns a handle to free with [`seiza_fusion_input_free`], or null with
+ `error_out` set; free that string with [`super::seiza_string_free`].
+
+ # Safety
+ `samples` must point to `length` readable floats. Both WCS arguments,
+ and a non-null `options_json`, must be valid NUL-terminated UTF-8
+ strings. When non-null, `error_out` must point to writable storage for
+ one pointer.
+ */
+SeizaFusionInput *seiza_fusion_input_prepare(const float *samples,
+                                             size_t length,
+                                             size_t width,
+                                             size_t height,
+                                             size_t channels,
+                                             const char *from_wcs_json,
+                                             const char *to_wcs_json,
+                                             size_t output_width,
+                                             size_t output_height,
+                                             const char *options_json,
+                                             char **error_out);
+
+/*
+ Makes a fusion input of a master already on the common grid, as
+ `seiza_stacking::FusionInput` holds one.
+
+ `samples` holds `width * height * channels` interleaved floats (1 or 3
+ channels), non-finite where the master has no data. Its noise is either
+ `noise_samples`, an image of the same size holding its noise alone (such
+ as a noise image of the native master resampled as the master was),
+ whose spectrum is measured, or, with null `noise_samples` and zero
+ `noise_length`, white noise of `noiseSigma` (one per channel) in
+ `options_json`. `clipped` is null with zero `clipped_length`, or `width *
+ height` bytes where `1` marks a clipped sample. `options_json` is
+ `{"nativeScale": number, "noiseSigma": [...], "psfFwhm": number,
+ "psfStamp": {"size": odd, "samples": [...]}}`, every field optional but
+ one of the two noises required.
+
+ Returns a handle to free with [`seiza_fusion_input_free`], or null with
+ `error_out` set.
+
+ # Safety
+ `samples` must point to `length` readable floats, a non-null
+ `noise_samples` to `noise_length`, and a non-null `clipped` to
+ `clipped_length` readable bytes, each zero or one. A non-null
+ `options_json` must be a valid NUL-terminated UTF-8 string. When
+ non-null, `error_out` must point to writable storage for one pointer.
+ */
+SeizaFusionInput *seiza_fusion_input_new(const float *samples,
+                                         size_t length,
+                                         size_t width,
+                                         size_t height,
+                                         size_t channels,
+                                         const float *noise_samples,
+                                         size_t noise_length,
+                                         const uint8_t *clipped,
+                                         size_t clipped_length,
+                                         const char *options_json,
+                                         char **error_out);
+
+/*
+ Describes a fusion input as owned JSON: `width`, `height`, `channels`,
+ `nativeScale`, `clippedPixels`, `noiseVariance` (one per channel: the
+ noise variance of one grid pixel) and `psfFwhm` (one per channel, or null
+ when the PSF is to be measured). Free it, or an `error_out` string, with
+ [`super::seiza_string_free`].
+
+ # Safety
+ `input` must be a live pointer from [`seiza_fusion_input_prepare`] or
+ [`seiza_fusion_input_new`]. When non-null, `error_out` must point to
+ writable storage for one pointer.
+ */
+char *seiza_fusion_input_info_json(const SeizaFusionInput *input, char **error_out);
+
+/*
+ Releases a fusion input. Null is ignored.
+
+ # Safety
+ `input` must be null or a live pointer from
+ [`seiza_fusion_input_prepare`] or [`seiza_fusion_input_new`], not used
+ again.
+ */
+void seiza_fusion_input_free(SeizaFusionInput *input);
+
+/*
+ Fuses `count` inputs, masters of one target on one grid, into one image,
+ as `seiza_stacking::fuse` does.
+
+ `options_json`, when non-null, is `{"align": true, "matchLevels": true,
+ "reference": 0, "edgeTaper": 32}`, every field optional: whether to take
+ out residual shifts measured on shared stars, whether to put
+ each input on the reference input's levels, which input that is, and
+ the taper inside each footprint's edge in multiples of the broadest
+ FWHM.
+
+ `image_out` receives the fused image, `width * height * channels` floats
+ of the inputs' size, NaN where no input has data. Returns the report as
+ owned JSON: `stars`, `inputs` (each with `gain`, `offset`,
+ `fwhm`, per channel, `shiftX`, `shiftY`, `alignmentScatter`, `weight`
+ per channel, `clipped` and `filled`) and `warnings` (each with `kind`,
+ `"undersampled"`, `"misregistered"` or `"few_stars"`, `input`, `value`
+ and `message`). Returns null with
+ `error_out` set on an error; free either string with
+ [`super::seiza_string_free`].
+
+ # Safety
+ `inputs` must point to `count` live fusion input pointers. `image_out`
+ must point to `image_length` writable floats. A non-null `options_json`
+ must be a valid NUL-terminated UTF-8 string. When non-null, `error_out`
+ must point to writable storage for one pointer.
+ */
+char *seiza_fuse(const SeizaFusionInput *const *inputs,
+                 size_t count,
+                 const char *options_json,
+                 float *image_out,
+                 size_t image_length,
+                 char **error_out);
+
+/*
  Split a linear one-shot-color stack, interleaved RGB, into its red, green
  and blue planes as three mono images. An uncovered sample stays uncovered
  in its own plane. Errors leave the outputs unchanged.
@@ -5194,6 +5454,46 @@ char *seiza_aperture_photometry_json(const float *data,
                                      const float *uncertainty,
                                      const char *request_json,
                                      char **error_out);
+
+/*
+ Fit calibrated magnitudes for aperture measurements in input order.
+ Request fields are measurements, catalog, passband and exposureSeconds.
+ Each catalog entry carries role, color (BP−RP), magnitude and error.
+ Returns calibration, comparisons, scatter and stars. Release with seiza_string_free.
+ # Safety
+ request_json must be NUL-terminated UTF-8. error_out must be writable or null.
+ */
+char *seiza_calibrate_apertures_json(const char *request_json, char **error_out);
+
+/*
+ Compare two exposure-normalized catalog zero points. Returns [countRateRatio, standardError].
+ # Safety
+ Each JSON string must contain a calibration object returned by seiza_calibrate_apertures_json.
+ The strings must be NUL-terminated UTF-8. error_out must be writable or null.
+ */
+char *seiza_relative_throughput_json(const char *frame_json,
+                                     const char *reference_json,
+                                     char **error_out);
+
+/*
+ Place catalog standards on a solved field. Returns positions, DR4 IDs, quality
+ and records for seiza_calibrate_apertures_json. Uses FITS keyword WCS JSON.
+ # Safety
+ Strings must be NUL-terminated UTF-8. error_out must be writable or null.
+ */
+char *seiza_place_dr4_apertures_json(const char *catalog_path,
+                                     const char *wcs_json,
+                                     const char *request_json,
+                                     char **error_out);
+
+/*
+ Compare the same aperture stars on two images through the same passband.
+ Supply current and reference measurement arrays and their shared roles.
+ Returns offset, comparisons and per-star changes. Free with seiza_string_free.
+ # Safety
+ request_json must be NUL-terminated UTF-8. error_out must be writable or null.
+ */
+char *seiza_differential_apertures_json(const char *request_json, char **error_out);
 
 /*
  Grade/group/match provided FITS/XISF files or a recursive library and prepare

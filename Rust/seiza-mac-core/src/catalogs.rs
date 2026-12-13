@@ -1,6 +1,6 @@
 //! Mac-only adapter for a focused parallax download. The upstream C preset
-//! currently offers distances only as part of Everything; transfer, cache,
-//! hashing and atomic installation still come from seiza-download.
+//! uses full catalog sets for combined installation. Downloads, cache,
+//! hashing and atomic installation come from seiza-download.
 use seiza::catalog::{ObjectDistances, StarDistanceCatalog};
 use seiza_download::{CachePolicy, CatalogManager, CatalogSet, Dataset, DownloadEvent};
 use serde_json::{Value, json};
@@ -29,10 +29,22 @@ unsafe fn directory(pointer: *const c_char) -> Result<PathBuf, String> {
     Ok(PathBuf::from(value))
 }
 
-fn status(directory: &Path) -> Value {
-    let component = |name: &str, result: Result<Value, String>| {
-        let path = directory.join(name);
-        match result {
+fn status(directory: Option<&Path>) -> Value {
+    let destination = directory
+        .map(Path::to_path_buf)
+        .unwrap_or_else(seiza::data_paths::default_catalog_dir);
+    let component = |name: &str,
+                     resolved: Result<Option<PathBuf>, seiza::data_paths::DataPathError>,
+                     read: fn(&Path) -> Result<Value, String>| {
+        let path = match resolved {
+            Ok(Some(path)) => path,
+            Ok(None) => destination.join(name),
+            Err(error) => {
+                return json!({"available": false, "path": destination.join(name),
+                    "error": error.to_string()});
+            }
+        };
+        match read(&path) {
             Ok(mut value) => {
                 value["available"] = true.into();
                 value["path"] = path.to_string_lossy().as_ref().into();
@@ -42,16 +54,29 @@ fn status(directory: &Path) -> Value {
                 "error": if path.exists() { Some(error) } else { None }}),
         }
     };
-    let stars = StarDistanceCatalog::open(&directory.join("star-distances.bin"))
-        .map(
-            |catalog| json!({"maxMagnitude": catalog.max_mag(), "starCount": catalog.star_count()}),
-        )
-        .map_err(|error| error.to_string());
-    let objects = ObjectDistances::open_unpaired(&directory.join("object-distances.bin"))
-        .map(|_| json!({}))
-        .map_err(|error| error.to_string());
-    json!({"directory": directory, "stars": component("star-distances.bin", stars),
-        "objects": component("object-distances.bin", objects)})
+    let stars = match directory {
+        Some(path) => Ok(Some(path.join("star-distances.bin"))),
+        None => seiza::data_paths::star_distances(None),
+    };
+    let objects = match directory {
+        Some(path) => Ok(Some(path.join("object-distances.bin"))),
+        None => match seiza::data_paths::objects(None) {
+            Ok(path) => seiza::data_paths::object_distances_beside(None, &path),
+            Err(_) => seiza::data_paths::object_distances(None),
+        },
+    };
+    json!({"directory": destination,
+        "stars": component("star-distances.bin", stars, |path| {
+            StarDistanceCatalog::open(path)
+                .map(|catalog| json!({"maxMagnitude": catalog.max_mag(), "starCount": catalog.star_count()}))
+                .map_err(|error| error.to_string())
+        }),
+        "objects": component("object-distances.bin", objects, |path| {
+            ObjectDistances::open_unpaired(path)
+                .map(|_| json!({}))
+                .map_err(|error| error.to_string())
+        }),
+    })
 }
 
 fn progress_json(event: DownloadEvent, completed: usize) -> Value {
@@ -209,7 +234,8 @@ pub unsafe extern "C" fn seiza_mac_distance_catalog_status_json(
 ) -> *mut c_char {
     boundary(error_out, || {
         let directory = unsafe { directory(directory_pointer) }?;
-        Ok(CString::new(status(&directory).to_string())
+        let explicit = (!directory_pointer.is_null()).then_some(directory.as_path());
+        Ok(CString::new(status(explicit).to_string())
             .expect("JSON escapes NULs")
             .into_raw())
     })
@@ -282,13 +308,13 @@ mod tests {
     #[test]
     fn status_rejects_corruption_and_reads_star_depth() {
         let temp = tempfile::tempdir().unwrap();
-        assert_eq!(status(temp.path())["stars"]["available"], false);
+        assert_eq!(status(Some(temp.path()))["stars"]["available"], false);
         std::fs::write(temp.path().join("star-distances.bin"), b"bad").unwrap();
-        assert!(status(temp.path())["stars"]["error"].is_string());
+        assert!(status(Some(temp.path()))["stars"]["error"].is_string());
         seiza::catalog::StarDistanceCatalogBuilder::new(16, 2016.0, 17.0, "test")
             .write_to(&temp.path().join("star-distances.bin"))
             .unwrap();
-        let result = status(temp.path());
+        let result = status(Some(temp.path()));
         assert_eq!(result["stars"]["available"], true);
         assert_eq!(result["stars"]["maxMagnitude"], 17.0);
         assert_eq!(result["objects"]["available"], false);

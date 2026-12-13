@@ -2869,12 +2869,9 @@ final class CatalogSetupPayloadTests: XCTestCase {
     }
 
     func testCatalogSetupPresetABIValuesStayStable() {
-        XCTAssertEqual(CatalogSetupPreset.allCases, [.standardBlind, .deepestBlind, .all, .parallaxDistances])
-        XCTAssertEqual(CatalogSetupPreset.standardBlind.rawValue, 0)
-        XCTAssertEqual(CatalogSetupPreset.deepestBlind.rawValue, 1)
-        XCTAssertEqual(CatalogSetupPreset.all.rawValue, 2)
-        XCTAssertEqual(CatalogSetupPreset.parallaxDistances.rawValue, 100)
-        XCTAssertTrue(CatalogSetupPreset.standardBlind.detail.contains("Recommended"))
+        XCTAssertEqual(CatalogSetupPreset.allCases.map(\.rawValue), [0, 6, 7, 8, 5, 1, 2, 100])
+        XCTAssertEqual(CatalogSetupPreset.allCases.first, .gaiaDr4)
+        XCTAssertEqual(CatalogSetupPreset.gaiaDr4.title, "Gaia DR4 (recommended)")
     }
 
     func testDistanceCoverageRequiresAUsableDatabaseWithSufficientDepth() throws {

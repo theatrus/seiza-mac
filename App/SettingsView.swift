@@ -145,7 +145,7 @@ struct SettingsView: View {
     @AppStorage("gpuPlanningBudgetMiB") private var gpuPlanningBudgetMiB = 0
     @AppStorage("useGpuForStacking") private var useGpuForStacking = true
     @StateObject private var setup = CatalogSetupController.shared
-    @State private var preset = CatalogSetupPreset.standardBlind
+    @State private var preset = CatalogSetupPreset.gaiaDr4
     @State private var selectionError: String?
     @StateObject private var rcAstro = RcAstroSettings.shared
     @State private var rcAstroError: String?
@@ -287,6 +287,11 @@ struct SettingsView: View {
                 Text(preset.detail)
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                if !catalogDirectory.isEmpty, preset != .parallaxDistances {
+                    Text("Choose a separate custom folder for each catalog set to keep its star catalog and blind index together.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
 
                 HStack {
                     Button(setup.isReadyForSolving ? "Verify or Repair Catalogs" : "Download and Install Catalogs") {
