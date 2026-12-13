@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
@@ -99,6 +100,34 @@ enum StackCanvasMode: String, CaseIterable, Identifiable, Sendable {
     var title: String { self == .fixed ? "Fixed Reference" : "Expanded Mosaic" }
 }
 
+enum MosaicCanvasBudget {
+    static func automaticLimit(availableBytes: UInt64) throws -> Int {
+        let limit = (availableBytes - availableBytes / 4) / 40_000_000
+        guard limit > 0 else {
+            throw ImageStackError.core("Too little memory is available to plan a mosaic. Free memory and try again.")
+        }
+        return Int(min(limit, 1_024))
+    }
+
+    static func currentLimit() throws -> Int {
+        let host = mach_host_self()
+        defer { _ = mach_port_deallocate(mach_task_self_, host) }
+        var memory = vm_statistics64_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
+        let status = withUnsafeMutablePointer(to: &memory) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                host_statistics64(host, HOST_VM_INFO64, $0, &count)
+            }
+        }
+        guard status == KERN_SUCCESS else {
+            throw ImageStackError.core("Could not check available memory. Set a manual canvas limit under Registration and Canvas Limits.")
+        }
+        // Inactive pages can be reclaimed under pressure. The free count includes speculative pages.
+        let availablePages = UInt64(memory.free_count) + UInt64(memory.inactive_count)
+        return try automaticLimit(availableBytes: availablePages * UInt64(vm_kernel_page_size))
+    }
+}
+
 enum StackingPreferences {
     static func gpuBudgetMiB(in defaults: UserDefaults = .standard) -> Int {
         min(1_048_576, max(0, defaults.integer(forKey: "gpuPlanningBudgetMiB")))
@@ -112,7 +141,8 @@ struct ImageStackOptions: Equatable, Sendable {
     var useGPU = true
     var gpuBudgetMiB = 0
     var canvasMode = StackCanvasMode.fixed
-    var maximumCanvasMegasamples = 256
+    // An automatic limit is resolved as each expanded mosaic is planned.
+    var maximumCanvasMegasamples: Int?
 
     var normalization = StackNormalizationMode.global
     var localTileSize = 256
@@ -154,7 +184,7 @@ struct ImageStackOptions: Equatable, Sendable {
         if canvasMode == .expanded, normalization == .local {
             return "Expanded mosaics require local-background, global, or no normalization."
         }
-        if !(1...4096).contains(maximumCanvasMegasamples) {
+        if let maximumCanvasMegasamples, !(1...4096).contains(maximumCanvasMegasamples) {
             return "Canvas limit must be between 1 and 4096 million samples."
         }
         if canvasMode == .expanded, cfaIntegration == .bayerDrizzle {
@@ -514,14 +544,19 @@ struct StackChannelReferenceSelection: Decodable, Sendable {
 enum StackNativeOpener {
     static func openExpanded(
         paths: [String], optionsJSON: String, calibration: ImageStackCalibration,
-        maximumMegasamples: Int, cancellation: ImageStackCancellation,
+        maximumMegasamples manualLimit: Int?, cancellation: ImageStackCancellation,
         libraryPlan: LibraryPreparedPlan? = nil
     ) throws -> (handle: OpaquePointer, note: String) {
-        guard paths.count >= 2, (1...4096).contains(maximumMegasamples) else {
-            throw ImageStackError.invalidRequest("Choose at least two lights and a valid canvas sample limit.")
+        guard paths.count >= 2 else {
+            throw ImageStackError.invalidRequest("Choose at least two mosaic lights.")
         }
         guard Set(paths).count == paths.count else {
             throw ImageStackError.invalidRequest("Mosaic lights must be distinct.")
+        }
+        if cancellation.isCancelled { throw CancellationError() }
+        let maximumMegasamples = try manualLimit ?? MosaicCanvasBudget.currentLimit()
+        guard (1...4096).contains(maximumMegasamples) else {
+            throw ImageStackError.invalidRequest("Canvas limit must be between 1 and 4096 million samples.")
         }
         let pathsJSON = String(decoding: try JSONEncoder().encode(paths), as: UTF8.self)
         var error: UnsafeMutablePointer<CChar>?
@@ -1563,6 +1598,7 @@ struct ImageStackWorkflowView: View {
     @State private var automaticReferenceGroups: Set<String> = []
     @State private var referenceImage: URL?
     @State private var options = ImageStackOptions()
+    @State private var lastManualCanvasLimit = 256
     @State private var calibration = ImageStackCalibration()
     @State private var calibrationSource = StackCalibrationSource.masters
     @State private var calibrationLibrary: URL?
@@ -2025,8 +2061,22 @@ struct ImageStackWorkflowView: View {
 
                     DisclosureGroup("Registration and Canvas Limits", isExpanded: $showsAdvancedOptions) {
                         if options.canvasMode == .expanded {
-                            TextField("Canvas Limit (million samples)", value: $options.maximumCanvasMegasamples, format: .number)
-                            Text("Samples are pixels × channels. Peak working memory is approximately 40 bytes per sample (256 million ≈ 10 GB). Native registration decides which lights join. Shared fixed alignment and Bayer drizzle are unavailable.")
+                            Toggle("Automatic Canvas Memory Limit", isOn: Binding(
+                                get: { options.maximumCanvasMegasamples == nil },
+                                set: { automatic in
+                                    options.maximumCanvasMegasamples = automatic ? nil : lastManualCanvasLimit
+                                }
+                            ))
+                            if options.maximumCanvasMegasamples != nil {
+                                TextField("Canvas Limit (million samples)", value: Binding(
+                                    get: { lastManualCanvasLimit },
+                                    set: { limit in
+                                        lastManualCanvasLimit = limit
+                                        options.maximumCanvasMegasamples = limit
+                                    }
+                                ), format: .number)
+                            }
+                            Text("The automatic limit budgets 75% of estimated available memory at 40 bytes per sample. Each pixel uses one sample per channel.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         TextField(
@@ -2347,7 +2397,8 @@ struct ImageStackWorkflowView: View {
         importTask = Task { @MainActor in
             defer { isChoosingFile = false; importTask = nil }
             do {
-                guard let incoming = try await frameImporter.choose(kind) else { return }
+                let existingKind = importedFrames?.kind ?? .empty
+                guard let incoming = try await frameImporter.choose(kind, existingKind: existingKind) else { return }
                 try Task.checkCancellation()
                 importedSources += incoming.sources
                 var frames = importedFrames ?? StackInputSelection()

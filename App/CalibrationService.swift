@@ -480,22 +480,26 @@ enum CalibrationCachePaths {
 /// Import routing uses native header roles, never names or directory labels.
 /// The original collection remains visible in the browser and protected on output.
 struct StackInputSelection: Sendable {
+    enum Kind: Equatable, Sendable { case empty, exposures, panels }
+
     var lights: [URL] = []
     var calibration: [URL] = []
     var notes: [String] = []
     var rawCalibrationRoles: [URL: String] = [:]
+    var kind = Kind.empty
 
     /// Append only new paths; callers can select the newly added lights
     /// without reselecting previously excluded ones.
     @discardableResult
     mutating func append(_ incoming: Self) -> Self {
         var seen = Set((lights + calibration).map { $0.standardizedFileURL.resolvingSymlinksInPath() })
-        var added = Self(notes: incoming.notes)
+        var added = Self(notes: incoming.notes, kind: incoming.kind)
         added.lights = incoming.lights.filter { seen.insert($0.standardizedFileURL.resolvingSymlinksInPath()).inserted }
         added.calibration = incoming.calibration.filter { seen.insert($0.standardizedFileURL.resolvingSymlinksInPath()).inserted }
         for url in added.calibration { added.rawCalibrationRoles[url] = incoming.rawCalibrationRoles[url] }
         lights += added.lights
         calibration += added.calibration
+        if kind == .empty { kind = added.kind }
         rawCalibrationRoles.merge(added.rawCalibrationRoles) { old, _ in old }
         var knownNotes = Set(notes)
         notes += added.notes.filter { knownNotes.insert($0).inserted }
@@ -504,10 +508,14 @@ struct StackInputSelection: Sendable {
 }
 
 enum StackInputService {
-    static func classify(_ urls: [URL], accessURLs: [URL] = [], reportUnknownLights: Bool = true) throws -> StackInputSelection {
+    static func classify(
+        _ urls: [URL], accessURLs: [URL] = [], reportUnknownLights: Bool = true,
+        existingKind: StackInputSelection.Kind = .empty
+    ) throws -> StackInputSelection {
         let accessed = (accessURLs + urls).filter { $0.startAccessingSecurityScopedResource() }
         defer { accessed.forEach { $0.stopAccessingSecurityScopedResource() } }
-        var result = StackInputSelection()
+        var result = StackInputSelection(kind: existingKind)
+        var panels: [URL] = []
         var seen = Set<URL>()
         var unknown = 0
         for url in urls {
@@ -515,6 +523,14 @@ enum StackInputService {
             guard ImageCollection.isStackableImage(url), seen.insert(url.resolvingSymlinksInPath()).inserted else { continue }
             do {
                 let probe = try CalibrationService.probe(path: url.path)
+                if probe.isMaster && probe.role == CalibrationFrameRole.light {
+                    panels.append(url)
+                    continue
+                }
+                if existingKind == .panels {
+                    result.notes.append("Set aside \(url.lastPathComponent). This stack uses prestacked panels.")
+                    continue
+                }
                 switch probe.role {
                 case CalibrationFrameRole.bias, CalibrationFrameRole.dark, CalibrationFrameRole.darkFlat, CalibrationFrameRole.flat:
                     result.calibration.append(url)
@@ -530,7 +546,47 @@ enum StackInputService {
             }
         }
         if reportUnknownLights, unknown > 0 { result.notes.append("\(unknown) images have no recorded frame type and are offered as lights. Review the light selection before stacking.") }
+        if !result.lights.isEmpty || !result.calibration.isEmpty { result.kind = .exposures }
+        if !panels.isEmpty {
+            if result.kind == .exposures {
+                result.notes += panels.map { "Set aside \($0.lastPathComponent). Import prestacked panels in a separate stack." }
+            } else {
+                result.kind = .panels
+                try chooseCentralPanel(in: &panels)
+                result.lights = panels
+            }
+        }
         return result
+    }
+
+    private static func chooseCentralPanel(in panels: inout [URL]) throws {
+        guard panels.count >= 3 else { return }
+        var directions: [SIMD3<Double>] = []
+        for panel in panels {
+            try Task.checkCancellation()
+            guard let headers = try? SeizaCore.readHeader(url: panel).headers,
+                  case .string(let raAxis) = headers["CTYPE1"], raAxis.hasPrefix("RA---"),
+                  case .string(let decAxis) = headers["CTYPE2"], decAxis.hasPrefix("DEC--"),
+                  case .number(let ra) = headers["CRVAL1"], ra.isFinite,
+                  case .number(let dec) = headers["CRVAL2"], abs(dec) <= 90 else { return }
+            let longitude = ra * .pi / 180
+            let latitude = dec * .pi / 180
+            directions.append(.init(cos(latitude) * cos(longitude), cos(latitude) * sin(longitude), sin(latitude)))
+        }
+
+        // A spherical mean handles panels on either side of zero hours of RA.
+        let sum = directions.reduce(.zero, +)
+        let length = sqrt(sum.x * sum.x + sum.y * sum.y + sum.z * sum.z)
+        guard length >= 1e-10 else { return }
+        let center = sum / length
+        let distances = directions.map { point in
+            let similarity = point.x * center.x + point.y * center.y + point.z * center.z
+            return acos(max(-1, min(similarity, 1)))
+        }
+        if let nearest = distances.min(), let anchor = distances.firstIndex(where: { $0 <= nearest * 1.05 }), anchor > 0 {
+            let panel = panels.remove(at: anchor)
+            panels.insert(panel, at: 0)
+        }
     }
 }
 
