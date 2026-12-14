@@ -251,6 +251,40 @@ enum LiveStackReintegration {
         try LiveStackNativeSession.decodeState(handle).reintegrationUnavailable
     }
 
+    static func retainFrames(_ handle: OpaquePointer, directory: String) throws {
+        var error: UnsafeMutablePointer<CChar>?
+        guard directory.withCString({ seiza_live_stacker_retain_frames_for_reintegration(handle, $0, &error) }) else {
+            throw LiveStackSessionError.core(
+                CalibrationService.takeOwnedError(&error, fallback: "Could not reserve mosaic scratch storage."))
+        }
+        CalibrationService.discardError(&error)
+    }
+
+    /// Consumes the stacker before allocating the larger replay snapshot.
+    static func finish(
+        _ handle: inout OpaquePointer?, directory: String, lowSigma: Double,
+        highSigma: Double, cancel: CalibrationCancelSignal?,
+        progress: (LiveStackReintegrationProgress) -> Void
+    ) throws -> LiveStackFinishedSnapshot {
+        guard let pointer = handle else { throw LiveStackSessionError.closed }
+        let protectedSources = try LiveStackNativeSession.decodeState(pointer).protectedSources
+        return try withoutActuallyEscaping(progress) { handler in
+            let sink = Unmanaged.passRetained(ReintegrateProgressSink(handler: handler))
+            defer { sink.release() }
+            var error: UnsafeMutablePointer<CChar>?
+            let snapshot = directory.withCString {
+                seiza_live_stacker_finish_reintegration(&handle, Float(lowSigma), Float(highSigma),
+                    $0, cancel?.pointer, reintegrateProgressCallback, sink.toOpaque(), &error)
+            }
+            guard let snapshot else {
+                throw LiveStackSessionError.core(
+                    CalibrationService.takeOwnedError(&error, fallback: "Could not match mosaic backgrounds."))
+            }
+            CalibrationService.discardError(&error)
+            return LiveStackFinishedSnapshot(pointer: snapshot, protectedSources: protectedSources)
+        }
+    }
+
     /// Integrates every admitted frame again with leave-one-out rejection
     /// and returns a new snapshot. The live stacker is not changed. Sigma
     /// values of zero or less take the core's default.

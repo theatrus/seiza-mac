@@ -1,6 +1,16 @@
 [workspace]
 resolver = "3"
-members = ["Rust/seiza-mac-core"]
+members = ["Rust/seiza-analysis", "Rust/seiza-mac-core"]
+
+[workspace.dependencies]
+seiza-analysis = "=0.28.0"
+seiza-fits = "=0.15.0"
+seiza-image-io = "=0.20.0"
+seiza-stacking = "=0.81.0"
+
+[patch.crates-io]
+# Published analysis 0.28.0 with progress and cancellation checkpoints.
+seiza-analysis = { path = "Rust/seiza-analysis" }
 
 [profile.release]
 # macOS 27's loader rejects stripped host proc-macro dylibs with a misaligned

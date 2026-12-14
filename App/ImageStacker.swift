@@ -144,6 +144,12 @@ struct ImageStackOptions: Equatable, Sendable {
     // An automatic limit is resolved as each expanded mosaic is planned.
     var maximumCanvasMegasamples: Int?
     var learnsMosaicDefects = true
+    var matchesMosaicBackgrounds = false
+
+    var supportsMosaicBackgroundMatching: Bool {
+        canvasMode == .expanded && removesTransients
+            && (normalization == .global || normalization == .localBackground)
+    }
 
     var normalization = StackNormalizationMode.global
     var localTileSize = 256
@@ -184,6 +190,9 @@ struct ImageStackOptions: Equatable, Sendable {
         }
         if canvasMode == .expanded, normalization == .local {
             return "Expanded mosaics require local-background, global, or no normalization."
+        }
+        if matchesMosaicBackgrounds && !supportsMosaicBackgroundMatching {
+            return "Matching backgrounds requires an expanded mosaic, Global or Local background normalization, and final transient removal."
         }
         if let maximumCanvasMegasamples, !(1...4096).contains(maximumCanvasMegasamples) {
             return "Canvas limit must be between 1 and 4096 million samples."
@@ -306,14 +315,16 @@ private struct StackOptionsPayload: Encodable {
     let interpolation: String?
     let demosaic: String?
     let cfaIntegration: String?
+    let matchMosaicBackgrounds: Bool?
 
     enum CodingKeys: String, CodingKey {
         case gpu, registration, normalization, rejection, acceptance, cosmetic, weighting
-        case interpolation, demosaic
+        case interpolation, demosaic, matchMosaicBackgrounds
         case cfaIntegration = "cfa_integration"
     }
 
     init(options: ImageStackOptions) {
+        matchMosaicBackgrounds = options.matchesMosaicBackgrounds ? true : nil
         gpu = options.useGPU && options.gpuBudgetMiB == 0 ? nil : GPUPayload(enabled: options.useGPU, memory_bytes: options.gpuBudgetMiB == 0 ? nil : options.gpuBudgetMiB * 1_048_576)
         registration = RegistrationPayload(
             maximumDriftPixels: options.maximumDriftPixels,
@@ -753,7 +764,11 @@ enum StackInputProtection {
 }
 
 enum StackReferenceSelector {
-    static func mosaicOrder(_ urls: [URL]) throws -> [URL] {
+    static func mosaicOrder(_ urls: [URL], centeringSolvedPanels: Bool = false) throws -> [URL] {
+        if centeringSolvedPanels {
+            var panels = urls.sorted { $0.path < $1.path }
+            if try StackInputService.chooseCentralPanel(in: &panels) { return panels }
+        }
         let request = String(decoding: try JSONEncoder().encode(urls.map(\.path)), as: UTF8.self)
         var error: UnsafeMutablePointer<CChar>?
         defer { if let error { seiza_string_free(error) } }
@@ -971,6 +986,7 @@ struct ImageStackResult: Sendable {
     /// why; the stack was written from the live result instead.
     var transientNote: String? = nil
     var referenceNote: String? = nil
+    var matchedMosaicBackgrounds = false
 }
 
 struct ImageStackBatchResult: Sendable {
@@ -1082,7 +1098,9 @@ enum ImageStackEngine {
         var optionsJSON = String(decoding: try request.options.jsonData, as: UTF8.self)
         var errorPointer: UnsafeMutablePointer<CChar>?
         let expanded = request.options.canvasMode == .expanded
-        var orderedInputs = expanded ? try StackReferenceSelector.mosaicOrder(request.inputs) : request.inputs
+        var orderedInputs = expanded ? try StackReferenceSelector.mosaicOrder(request.inputs,
+            centeringSolvedPanels: request.inputsArePrestacked && request.mosaicReference == nil
+                && !request.choosesReferenceAutomatically) : request.inputs
         if cancellation.isCancelled { throw CancellationError() }
         let defaultReference = expanded ? request.mosaicReference ?? orderedInputs[0] : orderedInputs[0]
         var candidates = [defaultReference]
@@ -1167,6 +1185,11 @@ enum ImageStackEngine {
         }
 
         if cancellation.isCancelled { throw CancellationError() }
+        let mosaicScratch = request.options.matchesMosaicBackgrounds
+            ? request.output.deletingLastPathComponent().path : nil
+        if let mosaicScratch {
+            try LiveStackReintegration.retainFrames(opened.handle, directory: mosaicScratch)
+        }
         let chosen = URL(fileURLWithPath: opened.selection?.channelReferencePath ?? candidates[0].path)
         if !expanded { orderedInputs = [chosen] + request.inputs.filter { $0.path != chosen.path } }
         let initialCount = !expanded && request.referenceImage == nil ? 1 : 0
@@ -1265,15 +1288,17 @@ enum ImageStackEngine {
             + unreadableFrames
 
         var reintegrated: LiveStackFinishedSnapshot?
+        defer { reintegrated?.free() }
         var transientNote: String?
         if request.options.removesTransients, let handle = liveStacker {
             do {
                 if let reason = try LiveStackReintegration.unavailableReason(handle) {
+                    if mosaicScratch != nil { throw ImageStackError.core("Cannot match mosaic backgrounds. " + reason) }
                     transientNote = "Transients were not removed: \(reason)"
                 } else {
                     progress(ImageStackProgress(
                         phase: .removingTransients,
-                        message: "Removing transients…",
+                        message: mosaicScratch == nil ? "Removing transients…" : "Matching panel backgrounds…",
                         completedFrames: request.inputs.count,
                         totalFrames: request.inputs.count,
                         acceptedFrames: acceptedBeforeFinish,
@@ -1281,15 +1306,18 @@ enum ImageStackEngine {
                         phaseFraction: 0
                     ))
                     let sigmas = request.options.reintegrationSigmas
-                    reintegrated = try LiveStackReintegration.run(
-                        handle,
-                        lowSigma: sigmas.low,
-                        highSigma: sigmas.high,
-                        cancel: cancellation.nativeSignal
-                    ) { step in
+                    func report(_ step: LiveStackReintegrationProgress) {
+                        let message: String
+                        if mosaicScratch == nil {
+                            message = step.message
+                        } else if step.pass == 0 {
+                            message = "Matching panel backgrounds…"
+                        } else {
+                            message = "Integrating matched mosaic (\(step.index + 1)/\(step.count))"
+                        }
                         progress(ImageStackProgress(
                             phase: .removingTransients,
-                            message: step.message,
+                            message: message,
                             completedFrames: request.inputs.count,
                             totalFrames: request.inputs.count,
                             acceptedFrames: acceptedBeforeFinish,
@@ -1297,14 +1325,23 @@ enum ImageStackEngine {
                             phaseFraction: step.fractionCompleted
                         ))
                     }
+                    if let mosaicScratch {
+                        reintegrated = try LiveStackReintegration.finish(&liveStacker,
+                            directory: mosaicScratch, lowSigma: sigmas.low, highSigma: sigmas.high,
+                            cancel: cancellation.nativeSignal, progress: report)
+                    } else {
+                        reintegrated = try LiveStackReintegration.run(handle,
+                            lowSigma: sigmas.low, highSigma: sigmas.high,
+                            cancel: cancellation.nativeSignal, progress: report)
+                    }
                 }
             } catch {
                 if cancellation.isCancelled { throw CancellationError() }
+                if mosaicScratch != nil { throw error }
                 transientNote = "Transients were not removed: "
                     + error.localizedDescription
             }
         }
-        defer { reintegrated?.free() }
 
         if cancellation.isCancelled { throw CancellationError() }
         progress(ImageStackProgress(
@@ -1316,21 +1353,17 @@ enum ImageStackEngine {
             rejectedFrames: rejectedBeforeFinish
         ))
 
-        // Finish even when the reintegrated snapshot is written, so the
-        // stacker is consumed and freed on one path.
-        errorPointer = nil
-        let snapshot = seiza_live_stacker_finish(&liveStacker, &errorPointer)
-        guard let snapshot else {
-            throw ImageStackError.core(CalibrationService.takeOwnedError(
-                &errorPointer, fallback: "Seiza returned an invalid stacking response."))
-        }
-        defer { seiza_stack_snapshot_free(snapshot) }
-
-        if cancellation.isCancelled { throw CancellationError() }
         do {
             if let reintegrated {
                 try reintegrated.writeFITS(to: request.output.path)
             } else {
+                errorPointer = nil
+                guard let snapshot = seiza_live_stacker_finish(&liveStacker, &errorPointer) else {
+                    throw ImageStackError.core(CalibrationService.takeOwnedError(
+                        &errorPointer, fallback: "Seiza returned an invalid stacking response."))
+                }
+                defer { seiza_stack_snapshot_free(snapshot) }
+                if cancellation.isCancelled { throw CancellationError() }
                 try LiveStackAtomicFITS.write(to: request.output.path) {
                     stagingPath, stagingError in
                     stagingPath.withCString { path in
@@ -1338,19 +1371,23 @@ enum ImageStackEngine {
                     }
                 }
             }
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw ImageStackError.core(error.localizedDescription)
         }
         return ImageStackResult(
             output: request.output,
-            acceptedFrames: Int(seiza_stack_snapshot_accepted_frames(snapshot)),
-            rejectedFrames: Int(seiza_stack_snapshot_rejected_frames(snapshot))
-                + unreadableFrames,
+            acceptedFrames: reintegrated?.acceptedFrames ?? acceptedBeforeFinish,
+            rejectedFrames: reintegrated.map { $0.rejectedFrames + unreadableFrames } ?? rejectedBeforeFinish,
             dispositions: dispositions,
             snrAnalysis: StackSnrAnalyzer.analyze(snrSamples),
             snrWarning: snrWarning,
             transientNote: transientNote,
-            referenceNote: referenceNote
+            referenceNote: referenceNote.map {
+                mosaicScratch == nil ? $0 : $0 + " Final integration ran with overlap matching enabled."
+            },
+            matchedMosaicBackgrounds: mosaicScratch != nil
         )
     }
 
@@ -1674,7 +1711,7 @@ struct ImageStackWorkflowView: View {
     private var protectedSources: [URL] { urls + importedSources + allAccessURLs + providedCalibration }
     private var lightURLs: [URL] { importedFrames?.lights ?? [] }
     private var usesPrestackedPanels: Bool { importedFrames?.kind == .panels }
-    private var usesNewestMosaicReference: Bool { options.canvasMode == .expanded && !usesPrestackedPanels }
+    private var usesDefaultMosaicReference: Bool { options.canvasMode == .expanded }
     let onComplete: (ImageStackBatchResult) -> Void
 
     let onClose: () -> Void
@@ -1762,6 +1799,9 @@ struct ImageStackWorkflowView: View {
         .onChange(of: providedCalibration) { _, _ in analyzeCalibration() }
         .onChange(of: libraryModel.preferences.reviewInputs) { _, _ in analyzeCalibration() }
         .onChange(of: calibrationSource) { _, _ in analyzeCalibration() }
+        .onChange(of: options.supportsMosaicBackgroundMatching) { _, supported in
+            if !supported { options.matchesMosaicBackgrounds = false }
+        }
         .onDisappear {
             importTask?.cancel()
             libraryModel.task?.cancel()
@@ -2053,8 +2093,9 @@ struct ImageStackWorkflowView: View {
                                 stackGroups.count == 1 ? "Channel Reference" : "\(group.title) Channel Reference",
                                 selection: referenceBinding(for: group)
                             ) {
-                                if usesNewestMosaicReference {
-                                    Text("Newest capture").tag(nil as URL?)
+                                if usesDefaultMosaicReference {
+                                    Text(usesPrestackedPanels ? "Central solved panel" : "Newest capture")
+                                        .tag(nil as URL?)
                                 }
                                 ForEach(group.inputs, id: \.self) { url in
                                     Text(url.lastPathComponent).tag(Optional(url))
@@ -2153,6 +2194,9 @@ struct ImageStackWorkflowView: View {
 
                     DisclosureGroup("Registration and Canvas Limits", isExpanded: $showsAdvancedOptions) {
                         if options.canvasMode == .expanded {
+                            Toggle("Match panel backgrounds in overlaps", isOn: $options.matchesMosaicBackgrounds)
+                                .disabled(!options.supportsMosaicBackgroundMatching)
+                                .help("Use Global or Local background normalization and final transient removal.")
                             Toggle("Learn sensor defects from dithered lights", isOn: $options.learnsMosaicDefects)
                                 .disabled(usesPrestackedPanels || calibrationSource == .automatic || calibration.dark != nil)
                             Toggle("Automatic Canvas Memory Limit", isOn: Binding(
@@ -2426,7 +2470,7 @@ struct ImageStackWorkflowView: View {
                 if let reference = referenceURLs[group.id], group.inputs.contains(reference) {
                     return reference
                 }
-                return usesNewestMosaicReference ? nil : group.inputs.first
+                return usesDefaultMosaicReference ? nil : group.inputs.first
             },
             set: { referenceURLs[group.id] = $0 }
         )
@@ -2441,7 +2485,7 @@ struct ImageStackWorkflowView: View {
         if let reference = referenceBinding(for: group).wrappedValue, available.contains(reference) {
             return reference
         }
-        return usesPrestackedPanels ? available.first : nil
+        return nil
     }
 
     @ViewBuilder

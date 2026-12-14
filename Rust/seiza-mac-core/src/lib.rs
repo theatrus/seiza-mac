@@ -1,3 +1,4 @@
+mod analysis;
 mod catalogs;
 mod color_tools;
 mod sky_overlap;
