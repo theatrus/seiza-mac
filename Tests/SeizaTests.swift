@@ -1118,6 +1118,58 @@ final class DocumentRegistrationTests: XCTestCase {
     }
 }
 
+final class SolveLabelLayoutTests: XCTestCase {
+    func testGridTextReservesSpaceAndEdgeLabelsMoveToTheOtherSide() {
+        let layout = SolveLabelLayout(viewport: CGRect(x: 100, y: 40, width: 320, height: 200))
+        let size = CGSize(width: 65, height: 14)
+        XCTAssertNotNil(layout.placeLabel(size: size, at: CGPoint(x: 160, y: 57)))
+        XCTAssertNil(layout.placeLabel(size: size, at: CGPoint(x: 202, y: 68)))
+        XCTAssertEqual(layout.placeLabel(size: size, at: CGPoint(x: 410, y: 140), alternateTrailingX: 380),
+                       CGPoint(x: 315, y: 140))
+        XCTAssertFalse(layout.reserveMarker(at: CGPoint(x: 345, y: 150)))
+        XCTAssertFalse(layout.reserveMarker(at: CGPoint(x: 99, y: 150)))
+    }
+
+    func testDenseMosaicShowsMoreLabelsAsDisplaySeparationIncreases() {
+        let width: CGFloat = 21_790, height: CGFloat = 29_265
+        let size = CGSize(width: 72, height: 12)
+        func countLabels(scale: CGFloat) -> Int {
+            let layout = SolveLabelLayout(viewport: CGRect(x: 0, y: 0, width: width * scale, height: height * scale))
+            var count = 0
+            for row in 0..<53 {
+                for column in 0..<60 {
+                    let x = (CGFloat(column) + 0.5) * width * scale / 60
+                    let y = (CGFloat(row) + 0.5) * height * scale / 53
+                    if layout.reserveMarker(at: CGPoint(x: x, y: y)),
+                       layout.placeLabel(size: size, at: CGPoint(x: x + 11, y: y - 6), alternateTrailingX: x - 11) != nil {
+                        count += 1
+                    }
+                }
+            }
+            return count
+        }
+        let fit = countLabels(scale: 0.026)
+        let intermediate = countLabels(scale: 0.125)
+        XCTAssertGreaterThan(fit, 0)
+        XCTAssertLessThan(fit, intermediate)
+        XCTAssertLessThan(intermediate, 3_180)
+        XCTAssertEqual(countLabels(scale: 1), 3_180)
+    }
+
+    func testRankingUsesProminenceThenSizeAndKeepsExactTiesStable() throws {
+        func object(_ name: String, commonName: String = "", prominence: Double? = nil, radius: Double) throws -> SolveObjectPoint {
+            var json: [String: Any] = ["name": name, "commonName": commonName, "kind": "galaxy", "source": "test",
+                                      "x": 0, "y": 0, "semiMajorPixels": radius, "semiMinorPixels": radius, "outlines": []]
+            if let prominence { json["prominence"] = prominence }
+            return try JSONDecoder().decode(SolveObjectPoint.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+        let objects = try [object("first", prominence: 0.9, radius: 5), object("faint", radius: 100),
+                           object("named", commonName: "Named Object", radius: 1),
+                           object("second", prominence: 0.9, radius: 5), object("large", prominence: 0.9, radius: 10)]
+        XCTAssertEqual(SolveLabelLayout.ranked(objects).map(\.name), ["large", "first", "second", "named", "faint"])
+    }
+}
+
 final class ImageSamplingTests: XCTestCase {
     func testReductionUsesPhysicalPixels() {
         let source = CGSize(width: 4000, height: 2000)

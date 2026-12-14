@@ -1711,6 +1711,7 @@ private struct ImagePageView: View {
                                 showsFieldStars: showFieldStars,
                                 showsFieldCenter: showFieldCenter,
                                 hiddenDeepSkyCatalogs: hiddenDeepSkyCatalogs,
+                                rankedObjects: model.rankedSolveObjects,
                                 labelViewport: CGRect(
                                     x: effectiveOrigin.x - metrics.imageOrigin.x,
                                     y: effectiveOrigin.y - metrics.imageOrigin.y,
@@ -2413,6 +2414,67 @@ private struct ExportImageView: View {
     }
 }
 
+/// Occupied display points for one frame of the interactive overlay.
+final class SolveLabelLayout {
+    private static let stripHeight: CGFloat = 32
+    private var strips: [Int: [CGRect]] = [:]
+    let viewport: CGRect
+
+    init(viewport: CGRect) {
+        self.viewport = viewport
+    }
+
+    static func ranked(_ objects: [SolveObjectPoint]) -> [SolveObjectPoint] {
+        func score(_ object: SolveObjectPoint) -> Double {
+            if let prominence = object.prominence, prominence.isFinite { return prominence }
+            return object.commonName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0 : 0.05
+        }
+        // Swift's stable sort keeps the source order for exact ties.
+        return objects.sorted { left, right in
+            let leftScore = score(left), rightScore = score(right)
+            return leftScore == rightScore ? left.semiMajorPixels > right.semiMajorPixels : leftScore > rightScore
+        }
+    }
+
+    func reserveMarker(at center: CGPoint) -> Bool {
+        guard viewport.contains(center),
+              !intersects(CGRect(x: center.x - 24, y: center.y - 16, width: 48, height: 32))
+        else { return false }
+        reserve(CGRect(x: center.x - 6, y: center.y - 6, width: 12, height: 12))
+        return true
+    }
+
+    func placeLabel(size: CGSize, at origin: CGPoint, alternateTrailingX: CGFloat? = nil) -> CGPoint? {
+        func place(_ point: CGPoint) -> CGPoint? {
+            let bounds = CGRect(origin: point, size: size).insetBy(dx: -4, dy: -6)
+            guard viewport.contains(bounds), !intersects(bounds) else { return nil }
+            reserve(bounds)
+            return point
+        }
+        if let point = place(origin) { return point }
+        return alternateTrailingX.flatMap { place(CGPoint(x: $0 - size.width, y: origin.y)) }
+    }
+
+    private func stripIndices(for bounds: CGRect) -> ClosedRange<Int> {
+        Int(floor(bounds.minY / Self.stripHeight))...Int(floor(bounds.maxY / Self.stripHeight))
+    }
+
+    private func intersects(_ bounds: CGRect) -> Bool {
+        stripIndices(for: bounds).contains { index in
+            strips[index]?.contains { other in
+                bounds.minX < other.maxX && bounds.maxX > other.minX
+                    && bounds.minY < other.maxY && bounds.maxY > other.minY
+            } == true
+        }
+    }
+
+    private func reserve(_ bounds: CGRect) {
+        for index in stripIndices(for: bounds) {
+            strips[index, default: []].append(bounds)
+        }
+    }
+}
+
 private struct SolveOverlayView: View {
     private enum Style {
         static let namedStar = Color(red: 1, green: 212.0 / 255.0, blue: 121.0 / 255.0)
@@ -2467,17 +2529,22 @@ private struct SolveOverlayView: View {
     let showsFieldStars: Bool
     let showsFieldCenter: Bool
     let hiddenDeepSkyCatalogs: Set<DeepSkyCatalog>
+    var rankedObjects: [SolveObjectPoint] = []
     var labelViewport: CGRect? = nil
     var rendersAsynchronously = true
 
     var body: some View {
         Canvas(rendersAsynchronously: rendersAsynchronously) { context, size in
-            guard sourceSize.width > 0, sourceSize.height > 0 else { return }
+            guard sourceSize.width > 0, sourceSize.height > 0, size.width > 0, size.height > 0 else { return }
             let scaleX = size.width / sourceSize.width
             let scaleY = size.height / sourceSize.height
             let markerScale = (scaleX + scaleY) / 2
             let sourceFontSize = max(sourceSize.width / 75, 14)
-            let fontSize = sourceFontSize * markerScale
+            let layout = labelViewport.map {
+                SolveLabelLayout(viewport: $0.intersection(CGRect(origin: .zero, size: size)))
+            }
+            if layout?.viewport.isEmpty == true { return }
+            let fontSize: CGFloat = layout == nil ? sourceFontSize * markerScale : 13
 
             if showsCoordinateGrid {
                 drawCoordinateGrid(
@@ -2485,33 +2552,23 @@ private struct SolveOverlayView: View {
                     scaleY: scaleY,
                     markerScale: markerScale,
                     canvasSize: size,
+                    layout: layout,
                     context: &context
                 )
             }
 
-            let visibleObjects = solution.objectPositions.filter(objectIsVisible)
+            let visibleObjects = (layout == nil ? solution.objectPositions : rankedObjects).filter(objectIsVisible)
             if !visibleObjects.isEmpty {
-                let encompassing = visibleObjects.filter {
-                    encompassesFrame($0, width: sourceSize.width, height: sourceSize.height)
-                }
-                let inFrame = visibleObjects.filter { object in
-                    !encompassing.contains { candidate in
-                        candidate.name == object.name
-                            && candidate.source == object.source
-                            && candidate.x == object.x
-                            && candidate.y == object.y
+                var encompassing: [SolveObjectPoint] = []
+                var inFrame: [SolveObjectPoint] = []
+                for object in visibleObjects {
+                    if encompassesFrame(object, width: sourceSize.width, height: sourceSize.height) {
+                        encompassing.append(object)
+                    } else {
+                        inFrame.append(object)
                     }
                 }
-                let rankable = inFrame
-                    .filter { $0.prominence?.isFinite == true }
-                    .sorted { ($0.prominence ?? 0) > ($1.prominence ?? 0) }
-                let unrankable = inFrame.filter { $0.prominence?.isFinite != true }
-                let floor = min(rankable.count, Style.minimumRankedObjects)
-                let budget = max(
-                    floor,
-                    Int((Double(floor) + Double(rankable.count - floor) * Style.density).rounded())
-                )
-                let rendered = unrankable + Array(rankable.prefix(budget))
+                let rendered = layout == nil ? exportObjects(inFrame) : inFrame
                 var placedLabels: [PlacedLabel] = []
 
                 for object in rendered {
@@ -2520,19 +2577,27 @@ private struct SolveOverlayView: View {
                         x: CGFloat(object.x) * scaleX,
                         y: CGFloat(object.y) * scaleY
                     )
-                    let sourceMajorRadius = max(
-                        CGFloat(object.semiMajorPixels),
-                        sourceFontSize
-                    )
+                    let minimumRadius = layout == nil ? sourceFontSize : 0
+                    let sourceMajorRadius = max(CGFloat(object.semiMajorPixels), minimumRadius)
                     let sourceMinorRadius = object.angleDegrees == nil
                         ? sourceMajorRadius
-                        : max(CGFloat(object.semiMinorPixels), sourceFontSize)
+                        : max(CGFloat(object.semiMinorPixels), minimumRadius)
                     let namedStar = object.kind == "star" || object.kind == "double-star"
+                        || (layout != nil && object.kind == "identified-star")
                     let movingBody = object.kind == "comet" || object.kind == "asteroid"
                     let transient = object.kind == "transient"
+                    let drawsOutline = showsCatalogOutlines && !object.outlines.isEmpty
+                        && !namedStar && !movingBody && !transient
+                    var radiusX = sourceMajorRadius * scaleX
+                    var radiusY = (movingBody || transient ? sourceMajorRadius : sourceMinorRadius) * scaleY
+                    if let layout, !drawsOutline, max(radiusX, radiusY) <= 6 {
+                        guard layout.reserveMarker(at: center) else { continue }
+                        radiusX = 5
+                        radiusY = 5
+                    }
 
                     if namedStar {
-                        let radius = sourceMajorRadius * scaleX
+                        let radius = radiusX
                         var marker = Path()
                         marker.move(to: CGPoint(x: center.x - radius, y: center.y))
                         marker.addLine(to: CGPoint(x: center.x - radius / 3, y: center.y))
@@ -2540,8 +2605,8 @@ private struct SolveOverlayView: View {
                         marker.addLine(to: CGPoint(x: center.x + radius, y: center.y))
                         markerStroke(marker, color: color, context: &context)
                     } else if movingBody || transient {
-                        let horizontalRadius = sourceMajorRadius * scaleX
-                        let verticalRadius = sourceMajorRadius * scaleY
+                        let horizontalRadius = radiusX
+                        let verticalRadius = radiusY
                         var marker = Path()
                         marker.move(to: CGPoint(x: center.x, y: center.y - verticalRadius))
                         marker.addLine(to: CGPoint(x: center.x + horizontalRadius, y: center.y))
@@ -2557,7 +2622,7 @@ private struct SolveOverlayView: View {
                         if movingBody, let tail = movingBodyTail(
                             for: object,
                             center: center,
-                            sourceRadius: sourceMajorRadius,
+                            sourceRadius: horizontalRadius / scaleX,
                             scaleX: scaleX,
                             scaleY: scaleY
                         ) {
@@ -2568,7 +2633,7 @@ private struct SolveOverlayView: View {
                                 context: &context
                             )
                         }
-                    } else if showsCatalogOutlines, !object.outlines.isEmpty {
+                    } else if drawsOutline {
                         for outline in object.outlines {
                             for contour in outline.contours {
                                 if let path = outlinePath(
@@ -2581,8 +2646,8 @@ private struct SolveOverlayView: View {
                             }
                         }
                     } else {
-                        let majorRadius = sourceMajorRadius * scaleX
-                        let minorRadius = sourceMinorRadius * scaleY
+                        let majorRadius = radiusX
+                        let minorRadius = radiusY
                         var marker = Path()
                         marker.addEllipse(in: CGRect(
                             x: -majorRadius,
@@ -2603,6 +2668,14 @@ private struct SolveOverlayView: View {
                     }
 
                     if showsObjectLabels {
+                        if let layout {
+                            guard layout.viewport.contains(center) else { continue }
+                            let offset = radiusX + 6
+                            drawLabel(object.displayName, at: CGPoint(x: center.x + offset, y: center.y),
+                                color: color, fontSize: fontSize, anchor: .leading, layout: layout,
+                                alternateTrailingX: center.x - offset, context: &context)
+                            continue
+                        }
                         let labelPosition = placeLabel(
                             for: object,
                             center: center,
@@ -2616,7 +2689,6 @@ private struct SolveOverlayView: View {
                             at: labelPosition,
                             color: color,
                             fontSize: fontSize,
-                            viewport: labelViewport,
                             context: &context
                         )
                     }
@@ -2625,12 +2697,14 @@ private struct SolveOverlayView: View {
                 if showsObjectLabels, !encompassing.isEmpty {
                     let label = "Field within: "
                         + encompassing.map(\.displayName).joined(separator: " · ")
+                    let area = layout?.viewport ?? CGRect(origin: .zero, size: size)
                     drawLabel(
                         label,
-                        at: CGPoint(x: fontSize, y: size.height - fontSize),
+                        at: CGPoint(x: area.minX + fontSize, y: area.maxY - fontSize),
                         color: Color(red: 174.0 / 255.0, green: 232.0 / 255.0, blue: 1),
                         fontSize: fontSize,
                         anchor: .leading,
+                        layout: layout,
                         context: &context
                     )
                 }
@@ -2671,7 +2745,7 @@ private struct SolveOverlayView: View {
 
             if showsFieldCenter {
                 let center = CGPoint(x: size.width / 2, y: size.height / 2)
-                let radius = fontSize
+                let radius = sourceFontSize * markerScale
                 var path = Path()
                 path.addEllipse(in: markerRect(center: center, radius: radius))
                 path.move(to: CGPoint(x: center.x - radius * 1.7, y: center.y))
@@ -2692,9 +2766,11 @@ private struct SolveOverlayView: View {
         scaleY: CGFloat,
         markerScale: CGFloat,
         canvasSize: CGSize,
+        layout: SolveLabelLayout?,
         context: inout GraphicsContext
     ) {
-        let fontSize = gridLabelFontSize() * markerScale
+        let fontSize: CGFloat = layout == nil ? gridLabelFontSize() * markerScale : 12
+        let area = layout?.viewport ?? CGRect(origin: .zero, size: canvasSize)
         for curve in coordinateGrid() {
             var path = Path()
             var penDown = false
@@ -2710,6 +2786,7 @@ private struct SolveOverlayView: View {
                     path.move(to: scaled)
                 }
                 penDown = true
+                if layout != nil { return area.contains(scaled) ? scaled : nil }
                 return point.x >= 4
                     && point.x <= sourceSize.width - 4
                     && point.y >= 4
@@ -2739,14 +2816,14 @@ private struct SolveOverlayView: View {
             switch curve.axis {
             case .rightAscension:
                 point = CGPoint(
-                    x: min(max(anchor.x, padding + estimatedWidth / 2), canvasSize.width - padding - estimatedWidth / 2),
-                    y: min(max(anchor.y + fontSize * 1.35, padding + fontSize), canvasSize.height - padding)
+                    x: min(max(anchor.x, area.minX + padding + estimatedWidth / 2), area.maxX - padding - estimatedWidth / 2),
+                    y: min(max(anchor.y + fontSize * 1.35, area.minY + padding + fontSize), area.maxY - padding)
                 )
                 textAnchor = .center
             case .declination:
                 point = CGPoint(
-                    x: min(max(anchor.x + padding, padding), canvasSize.width - padding - estimatedWidth),
-                    y: min(max(anchor.y - padding, padding + fontSize), canvasSize.height - padding)
+                    x: min(max(anchor.x + padding, area.minX + padding), area.maxX - padding - estimatedWidth),
+                    y: min(max(anchor.y - padding, area.minY + padding + fontSize), area.maxY - padding)
                 )
                 textAnchor = .leading
             }
@@ -2755,6 +2832,7 @@ private struct SolveOverlayView: View {
                 at: point,
                 fontSize: fontSize,
                 anchor: textAnchor,
+                layout: layout,
                 context: &context
             )
         }
@@ -2941,10 +3019,12 @@ private struct SolveOverlayView: View {
         at point: CGPoint,
         fontSize: CGFloat,
         anchor: UnitPoint,
+        layout: SolveLabelLayout?,
         context: inout GraphicsContext
     ) {
         let font = Font.system(size: fontSize, weight: .medium, design: .monospaced)
         var halo = context.resolve(Text(value).font(font))
+        guard let point = labelPosition(halo, at: point, anchor: anchor, layout: layout) else { return }
         halo.shading = .color(Style.labelHalo)
         var foreground = halo
         foreground.shading = .color(Style.gridLabel)
@@ -3070,6 +3150,15 @@ private struct SolveOverlayView: View {
         }
     }
 
+    private func exportObjects(_ objects: [SolveObjectPoint]) -> [SolveObjectPoint] {
+        let rankable = objects.filter { $0.prominence?.isFinite == true }
+            .sorted { ($0.prominence ?? 0) > ($1.prominence ?? 0) }
+        let unrankable = objects.filter { $0.prominence?.isFinite != true }
+        let minimum = min(rankable.count, Style.minimumRankedObjects)
+        let budget = max(minimum, Int((Double(minimum) + Double(rankable.count - minimum) * Style.density).rounded()))
+        return unrankable + Array(rankable.prefix(budget))
+    }
+
     private func placeLabel(
         for object: SolveObjectPoint,
         center: CGPoint,
@@ -3108,23 +3197,15 @@ private struct SolveOverlayView: View {
         color: Color,
         fontSize: CGFloat,
         anchor: UnitPoint = .center,
-        viewport: CGRect? = nil,
+        layout: SolveLabelLayout? = nil,
+        alternateTrailingX: CGFloat? = nil,
         context: inout GraphicsContext
     ) {
         let font = Font.system(size: fontSize, weight: .regular)
         var halo = context.resolve(Text(value).font(font))
+        guard let point = labelPosition(halo, at: point, anchor: anchor, layout: layout,
+                                      alternateTrailingX: alternateTrailingX) else { return }
         let radius = max(fontSize * 0.05, 0.5)
-        if let viewport {
-            let size = halo.measure(in: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
-            let bounds = CGRect(
-                x: point.x - size.width * anchor.x, y: point.y - size.height * anchor.y,
-                width: size.width, height: size.height
-            )
-            // The measured layout can differ from glyph edges. Include room
-            // for overhang, the halo, and antialiasing before culling.
-            let margin = fontSize + radius + 1
-            guard viewport.intersects(bounds.insetBy(dx: -margin, dy: -margin)) else { return }
-        }
         halo.shading = .color(Style.labelHalo)
         var foreground = halo
         foreground.shading = .color(color)
@@ -3145,6 +3226,23 @@ private struct SolveOverlayView: View {
             )
         }
         context.draw(foreground, at: point, anchor: anchor)
+    }
+
+    private func labelPosition(
+        _ text: GraphicsContext.ResolvedText,
+        at point: CGPoint,
+        anchor: UnitPoint,
+        layout: SolveLabelLayout?,
+        alternateTrailingX: CGFloat? = nil
+    ) -> CGPoint? {
+        guard let layout else { return point }
+        let size = text.measure(in: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
+        guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite else { return nil }
+        let dx = size.width * anchor.x
+        let dy = size.height * anchor.y
+        let origin = CGPoint(x: point.x - dx, y: point.y - dy)
+        return layout.placeLabel(size: size, at: origin, alternateTrailingX: alternateTrailingX)
+            .map { CGPoint(x: $0.x + dx, y: $0.y + dy) }
     }
 
     private func markerRect(center: CGPoint, radius: CGFloat) -> CGRect {
