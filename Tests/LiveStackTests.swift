@@ -2134,6 +2134,33 @@ final class LiveStackFilterSessionTests: XCTestCase {
 }
 
 final class MosaicStackingBoundaryTests: XCTestCase {
+    func testMosaicOrderingUsesCaptureTimeThenPath() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func image(_ name: String, date: String? = nil) throws -> URL {
+            try SyntheticFrame.write(width: 4, height: 4, values: [Int16](repeating: 100, count: 16),
+                cards: date.map { ["DATE-OBS= '\($0)'"] } ?? [], directory: root, name: name + ".fits")
+        }
+        let undated = try image("a")
+        let older = try image("b", date: "2026-01-01T00:00:00")
+        let newer = try image("c", date: "2026-01-02T00:00:00")
+        let tied = try image("d", date: "2026-01-02T00:00:00")
+        let inputs = [undated, tied, older, newer]
+        XCTAssertEqual(try StackReferenceSelector.mosaicOrder(inputs), [newer, tied, older, undated])
+        XCTAssertEqual(try StackReferenceSelector.mosaicOrder(Array(inputs.reversed())), [newer, tied, older, undated])
+
+        var options = ImageStackOptions()
+        options.canvasMode = .expanded
+        let output = root.appendingPathComponent("mosaic.fits")
+        XCTAssertTrue(ImageStackRequest(inputs: inputs, output: output, options: options,
+            calibration: .init()).canLearnMosaicDefects)
+        XCTAssertFalse(ImageStackRequest(inputs: inputs, output: output, options: options,
+            calibration: .init(), inputsArePrestacked: true).canLearnMosaicDefects)
+        XCTAssertFalse(ImageStackRequest(inputs: inputs, output: output, options: options,
+            calibration: .init(dark: older)).canLearnMosaicDefects)
+    }
+
     func testAutomaticCanvasBudgetReservesMemoryAndCapsLargeMachines() throws {
         XCTAssertNil(ImageStackOptions().maximumCanvasMegasamples)
         XCTAssertEqual(try MosaicCanvasBudget.automaticLimit(availableBytes: 8_000_000_000), 150)
@@ -2203,11 +2230,13 @@ final class MosaicStackingBoundaryTests: XCTestCase {
             options.maximumCanvasMegasamples = gpu ? 1 : nil
             let output = root.appendingPathComponent("out-\(gpu).fits")
             let result = try ImageStackEngine.stack(request: ImageStackRequest(inputs: [first, second], output: output,
-                options: options, calibration: ImageStackCalibration()), cancellation: ImageStackCancellation(), progress: { _ in })
+                options: options, calibration: ImageStackCalibration(), mosaicReference: gpu ? second : nil),
+                cancellation: ImageStackCancellation(), progress: { _ in })
             XCTAssertEqual(result.acceptedFrames, 2)
             XCTAssertEqual(result.rejectedFrames, 0)
             XCTAssertEqual(result.dispositions.count, 2)
             XCTAssertTrue(result.referenceNote?.contains("Expanded mosaic canvas") == true)
+            XCTAssertTrue(result.referenceNote?.contains("Mosaic reference: \((gpu ? second : first).lastPathComponent).") == true)
             XCTAssertNil(result.transientNote, result.transientNote ?? "")
             let rendered = try SeizaCore.render(url: output, maxDimension: 1024)
             XCTAssertGreaterThan(rendered.image.width, 160)

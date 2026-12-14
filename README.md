@@ -8,7 +8,7 @@ objects in it. Turn a finished image into a camera tour with depth, motion, and
 titles. Image processing and video encoding run locally; optional online
 stellar-distance lookup sends sky coordinates to astronomical catalogues.
 
-[**Download Seiza Desktop for Mac 0.10.3**](https://github.com/theatrus/seiza-mac/releases/latest/download/Seiza-0.10.3-universal.dmg) · [Release notes and other downloads](https://github.com/theatrus/seiza-mac/releases/latest)
+[**Download Seiza Desktop for Mac 0.10.4**](https://github.com/theatrus/seiza-mac/releases/download/v0.10.4/Seiza-0.10.4-universal.dmg) · [Release notes and other downloads](https://github.com/theatrus/seiza-mac/releases/latest)
 
 [Seiza Desktop website](https://seiza.fyi/#downloads) · [Core, CLI, and libraries](https://github.com/theatrus/seiza) ·
 [Seiza Desktop for Windows](https://github.com/theatrus/seiza-win) ·
@@ -33,10 +33,12 @@ Plate solving and sky-panel analysis are optional, including for mosaics.
 
 ![The Stack tab shows selected lights, automatic calibration and the Stack action](docs/images/stacking-calibration/direct-stack.jpg)
 
-## New in 0.10.3
+## New in 0.10.4
 
-Seiza Desktop updates its plate solver, image processing, stacker and Parallax
-engine to Seiza 0.68.0.
+Seiza 0.72.1 improves wide-field mosaic alignment and star detection. The viewer
+opens larger mosaics, keeps solve labels legible as you zoom, and offers Gaia DR4
+catalog sets. On supported Apple silicon Macs, noise reduction can use the GPU
+and Neural Engine together. See the [0.10.4 release notes](docs/releases/v0.10.4.md).
 
 ## StarXTerminator works with a standard RC-Astro install in 0.10.2
 
@@ -458,7 +460,7 @@ and refits the whole frame as its window changes size.
 
 ## Download
 
-[**Download Seiza Desktop for Mac 0.10.3**](https://github.com/theatrus/seiza-mac/releases/latest/download/Seiza-0.10.3-universal.dmg), open it, and drag `Seiza.app` to Applications.
+[**Download Seiza Desktop for Mac 0.10.4**](https://github.com/theatrus/seiza-mac/releases/download/v0.10.4/Seiza-0.10.4-universal.dmg), open it, and drag `Seiza.app` to Applications.
 
 Or install with [Homebrew](https://brew.sh) from the
 [theatrus/homebrew-seiza tap](https://github.com/theatrus/homebrew-seiza):

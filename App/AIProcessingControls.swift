@@ -296,6 +296,7 @@ struct AIProcessingControls: View {
                 Text("Automatic").tag(nil as String?)
                 ForEach(devices, id: \.self) {
                     Text(["cpu": "CPU", "neural-engine": "Neural Engine", "coreml-gpu": "Core ML GPU",
+                          "coreml-gpu+neural-engine": "GPU + Neural Engine",
                           "coreml-cpu": "Core ML CPU", "webgpu": "WebGPU"][$0] ?? $0).tag(Optional($0))
                 }
             }

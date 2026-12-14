@@ -51,6 +51,7 @@ jobs:
               | awk '/MARKETING_VERSION/ { print $3; exit }'
           )"
           test "$version" = "$marketing_version"
+          test -s "docs/releases/v${version}.md"
           build_version="$(
             xcodebuild \
               -project Seiza.xcodeproj \
@@ -238,53 +239,20 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           release_base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
           screenshot_base="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_REF_NAME}/docs/images"
-          printf '%s\n' \
-            '## Seiza Desktop for Mac' \
-            '' \
-            'This universal application and disk image are Developer ID signed, notarized by Apple, and stapled for normal Gatekeeper installation.' \
-            '' \
-            "### New in ${version}" \
-            '' \
-            '- Updated the plate solver, stacker, image processing and Parallax engine to Seiza 0.68.0. This release also refreshes the Rust dependencies.' \
-            '- The app now uses the Seiza Desktop name.' \
-            '' \
-            "- [Download the universal DMG](${release_base}/Seiza-${version}-universal.dmg)" \
-            "- [Download the zipped application](${release_base}/Seiza-${version}-universal.zip)" \
-            "- [Verify SHA-256 checksums](${release_base}/SHA256SUMS.txt)" \
-            '' \
-            '- Universal macOS 15+ application (Apple silicon and Intel)' \
-            '- FITS, XISF, JPEG, PNG, and TIFF viewing' \
-            '- Filter-aware FITS and XISF directory stacking with calibration, progress, cancellation, and 32-bit FITS output' \
-            '- Calibrated, resumable live folder stacking with SNR tracking' \
-            '- Measured-star and sensor-tilt analysis with tilt-grid and diagram overlays' \
-            '- Live full-precision stretch stacks and light deconvolution' \
-            '- Automatic, polynomial, and radial-basis gradient correction with additive and multiplicative modes' \
-            '- Explicit local plate solving, catalog overlays, and WCS export' \
-            '- Managed catalog download, verification, installation, and repair in Settings' \
-            '- 8- and 16-bit image export with optional overlays' \
-            '- Editable parallax tours and native H.264/HEVC video export' \
-            '- Finder content thumbnails and Quick Look previews for FITS and XISF' \
-            '- Recursive mixed-format folder browsing with collapsible groups and cached thumbnails' \
-            '- Signed in-app updates with user-controlled checks and installs' \
-            '' \
-            "![Stack setup with automatic calibration matching](${screenshot_base}/stacking-calibration/direct-stack.jpg)" \
-            '' \
-            "![Build calibration masters without lights](${screenshot_base}/stacking-calibration/master-builder.jpg)" \
-            '' \
-            "![Graded calibration and per-light matching](${screenshot_base}/stacking-calibration/review.png)" \
-            '' \
-            "![Flat inspection in the sidebar](${screenshot_base}/stacking-calibration/flat-inspector.png)" \
-            '' \
-            "![Layered image stretch controls](${screenshot_base}/new-stretches/layered.png)" \
-            '' \
-            "![Seiza folder browser and live stretch editor](${screenshot_base}/seiza-directory-stretch.png)" \
-            '' \
-            "![Seiza nested folder grouping](${screenshot_base}/nested-directory-browser/folder-path.jpg)" \
-            '' \
-            "![Seiza plate-solved FITS view](${screenshot_base}/seiza-solved-overlays.png)" \
-            '' \
-            "![Seiza parallax target pulled back toward the whole image](${screenshot_base}/parallax-framing/bigq-target-after-pullback.jpg)" \
-            > release-notes.md
+          {
+            cat "docs/releases/v${version}.md"
+            printf '%s\n' \
+              '' \
+              'The app and disk image are Developer ID signed and notarized by Apple.' \
+              '' \
+              "- [Download the universal DMG](${release_base}/Seiza-${version}-universal.dmg)" \
+              "- [Download the zipped application](${release_base}/Seiza-${version}-universal.zip)" \
+              "- [Verify SHA-256 checksums](${release_base}/SHA256SUMS.txt)" \
+              '' \
+              "![Stack setup with automatic calibration matching](${screenshot_base}/stacking-calibration/direct-stack.jpg)" \
+              '' \
+              "![Seiza plate-solved FITS view](${screenshot_base}/seiza-solved-overlays.png)"
+          } > release-notes.md
 
           appcast_directory="$RUNNER_TEMP/sparkle-appcast"
           mkdir -p "$appcast_directory"
