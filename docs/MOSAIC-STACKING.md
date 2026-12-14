@@ -104,6 +104,27 @@ Live acquisition uses a fixed canvas. Separately stacked filter mosaics do not
 promise a shared RGB grid. No new binned or drizzle reintegration controls are
 introduced.
 
+## Inspect coverage and alignment
+
+The completion sheet shows a map of how many accepted inputs contributed to
+each pixel in the final mosaic, including when backgrounds were matched during
+final integration. Each prestacked master counts as one input. The legend gives
+the share of the full canvas in each depth category, including empty pixels.
+The map uses the most frequent category in each tile. The statistics use all
+full-resolution pixels.
+
+Overlap measures the share of covered pixels with at least two contributing
+inputs. Mean depth also uses covered pixels. For color data, Seiza counts the
+least-covered channel at each pixel. Registration RMS summarizes star matches
+for accepted inputs after the anchor.
+
+Expand **Details** for the input with the highest registration RMS, canvas
+dimensions, processing notes, and the estimated seam step when available. The
+seam estimate samples linear brightness on either side of positive-depth
+boundaries, subtracts a local linear gradient, and reports the median absolute
+step. Sky structure, noise, and rejection can affect this estimate. Seams at
+constant depth are outside its sampling.
+
 ## Use GPU for stacking
 
 **Seiza Desktop → Settings → Stacking performance → Use GPU for stacking** persists
