@@ -2665,8 +2665,6 @@ dependencies = [
 [[package]]
 name = "seiza-analysis"
 version = "0.28.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c9d7ae5bbdc8950ef751d5ca9bb13c740e363ed563f19871d391c22bdf67176"
 dependencies = [
  "seiza-fits",
  "seiza-image-io",
@@ -2857,9 +2855,10 @@ dependencies = [
 
 [[package]]
 name = "seiza-mac-core"
-version = "0.10.4"
+version = "0.10.5"
 dependencies = [
  "seiza",
+ "seiza-analysis",
  "seiza-cabi",
  "seiza-compose",
  "seiza-download",

@@ -169,6 +169,7 @@ struct ViewerView: View {
     @State private var showImageBrowser: Bool
     @State private var isDropTarget = false
     @State private var stackWindowID = UUID()
+    @State private var showsProjectAnalysis = false
     @AppStorage private var preferredBrowserGrouping: ImageBrowserGrouping
     @State private var browserGrouping: ImageBrowserGrouping
 
@@ -288,6 +289,18 @@ struct ViewerView: View {
                 }
                 .help("Stack Images…")
             }
+            ToolbarItem {
+                Button {
+                    showsProjectAnalysis = true
+                } label: {
+                    Label("Analysis Report", systemImage: "chart.bar.doc.horizontal")
+                }
+                .disabled(stackableURLs.isEmpty)
+                .help("Analyze the open FITS or XISF collection")
+            }
+        }
+        .sheet(isPresented: $showsProjectAnalysis) {
+            ProjectAnalysisSheet(inputs: stackableURLs, accessURLs: sourceAccessURLs)
         }
     }
 

@@ -8,7 +8,7 @@ objects in it. Turn a finished image into a camera tour with depth, motion, and
 titles. Image processing and video encoding run locally; optional online
 stellar-distance lookup sends sky coordinates to astronomical catalogues.
 
-[**Download Seiza Desktop for Mac 0.10.4**](https://github.com/theatrus/seiza-mac/releases/download/v0.10.4/Seiza-0.10.4-universal.dmg) · [Release notes and other downloads](https://github.com/theatrus/seiza-mac/releases/latest)
+[**Download Seiza Desktop for Mac 0.10.5**](https://github.com/theatrus/seiza-mac/releases/download/v0.10.5/Seiza-0.10.5-universal.dmg) · [Release notes and other downloads](https://github.com/theatrus/seiza-mac/releases/latest)
 
 [Seiza Desktop website](https://seiza.fyi/#downloads) · [Core, CLI, and libraries](https://github.com/theatrus/seiza) ·
 [Seiza Desktop for Windows](https://github.com/theatrus/seiza-win) ·
@@ -32,6 +32,13 @@ If calibration is incomplete, the default stops and explains what needs attentio
 Plate solving and sky-panel analysis are optional, including for mosaics.
 
 ![The Stack tab shows selected lights, automatic calibration and the Stack action](docs/images/stacking-calibration/direct-stack.jpg)
+
+## New in 0.10.5
+
+Choose **Analysis Report** to save an HTML summary of star measurements and
+integration depth for your open FITS/XISF collection. Expanded mosaics can match
+backgrounds across overlaps during final integration and choose a stable central
+reference for solved prestacked panels. See the [0.10.5 release notes](docs/releases/v0.10.5.md).
 
 ## New in 0.10.4
 
@@ -460,7 +467,7 @@ and refits the whole frame as its window changes size.
 
 ## Download
 
-[**Download Seiza Desktop for Mac 0.10.4**](https://github.com/theatrus/seiza-mac/releases/download/v0.10.4/Seiza-0.10.4-universal.dmg), open it, and drag `Seiza.app` to Applications.
+[**Download Seiza Desktop for Mac 0.10.5**](https://github.com/theatrus/seiza-mac/releases/download/v0.10.5/Seiza-0.10.5-universal.dmg), open it, and drag `Seiza.app` to Applications.
 
 Or install with [Homebrew](https://brew.sh) from the
 [theatrus/homebrew-seiza tap](https://github.com/theatrus/homebrew-seiza):

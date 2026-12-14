@@ -2134,6 +2134,68 @@ final class LiveStackFilterSessionTests: XCTestCase {
 }
 
 final class MosaicStackingBoundaryTests: XCTestCase {
+    func testBackgroundMatchingConsumesTheMosaicAndCleansScratch() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let field = SyntheticFrame.noisyStarField(width: 200, height: 128)
+        func panel(_ name: String, offset: Int, background: Int) throws -> URL {
+            let values = (0..<128).flatMap { y in
+                field[(y * 200 + offset)..<(y * 200 + offset + 160)]
+                    .map { Int16(clamping: Int($0) + background + y / 4) }
+            }
+            return try SyntheticFrame.write(width: 160, height: 128, values: values,
+                cards: SyntheticFrame.lightCards(), directory: root, name: name)
+        }
+        let first = try panel("a.fits", offset: 0, background: 0)
+        let second = try panel("b.fits", offset: 20, background: 150)
+        let original = try Data(contentsOf: first)
+        var options = ImageStackOptions()
+        XCTAssertFalse(String(decoding: try options.jsonData, as: UTF8.self).contains("matchMosaicBackgrounds"))
+        options.matchesMosaicBackgrounds = true
+        XCTAssertNotNil(options.validationMessage)
+        options.canvasMode = .expanded
+        options.minimumOverlap = 0.05
+        options.maximumCanvasMegasamples = 1
+        options.useGPU = false
+        XCTAssertTrue(String(decoding: try options.jsonData, as: UTF8.self).contains("\"matchMosaicBackgrounds\":true"))
+        let output = root.appendingPathComponent("matched.fits")
+        let result = try ImageStackEngine.stack(
+            request: ImageStackRequest(inputs: [first, second], output: output, options: options, calibration: .init()),
+            cancellation: .init(), progress: { _ in })
+        XCTAssertTrue(result.matchedMosaicBackgrounds)
+        XCTAssertEqual(result.acceptedFrames, 2)
+        XCTAssertEqual(try Data(contentsOf: first), original)
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: root.path)),
+            [first.lastPathComponent, second.lastPathComponent, output.lastPathComponent])
+    }
+
+    func testProjectAnalysisWritesOneReportAndHonorsCancellation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let input = try SyntheticFrame.write(width: 128, height: 128,
+            values: SyntheticFrame.noisyStarField(width: 128, height: 128),
+            cards: SyntheticFrame.lightCards(), directory: root, name: "stars.fits")
+        let original = try Data(contentsOf: input)
+        let directory = root.appendingPathComponent("reports")
+        let missing = root.appendingPathComponent("unreadable.fits")
+        let operation = ProjectAnalysisOperation()
+        let report = try ProjectAnalysisService.run(inputs: [input, missing], accessURLs: [],
+            directory: directory, operation: operation)
+        XCTAssertEqual(report.measured, 1)
+        XCTAssertEqual(report.total, 2)
+        XCTAssertEqual(operation.snapshot().progress?.phase, "report")
+        XCTAssertTrue(try String(contentsOf: report.url, encoding: .utf8).contains("unreadable.fits"))
+        XCTAssertEqual(try Data(contentsOf: input), original)
+
+        let cancelled = ProjectAnalysisOperation()
+        cancelled.cancel()
+        XCTAssertThrowsError(try ProjectAnalysisService.run(inputs: [input], accessURLs: [],
+            directory: directory, operation: cancelled)) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [report.url.lastPathComponent])
+    }
+
     func testMosaicOrderingUsesCaptureTimeThenPath() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -2205,6 +2267,9 @@ final class MosaicStackingBoundaryTests: XCTestCase {
         XCTAssertEqual(mixed.lights, [light])
         XCTAssertEqual(mixed.calibration, [bias])
         XCTAssertTrue(try StackInputService.classify([east], existingKind: mixed.kind).lights.isEmpty)
+        XCTAssertEqual(try StackReferenceSelector.mosaicOrder([west, east, center], centeringSolvedPanels: true),
+            try StackReferenceSelector.mosaicOrder([east, center, west], centeringSolvedPanels: true))
+        XCTAssertEqual(try StackReferenceSelector.mosaicOrder([west, east, center], centeringSolvedPanels: true).first, center)
     }
 
     func testExpandedPlannerStartsEmptyIntegratesAnchorOnceAndPreservesSources() throws {

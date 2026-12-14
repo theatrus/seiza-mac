@@ -552,15 +552,15 @@ enum StackInputService {
                 result.notes += panels.map { "Set aside \($0.lastPathComponent). Import prestacked panels in a separate stack." }
             } else {
                 result.kind = .panels
-                try chooseCentralPanel(in: &panels)
+                _ = try chooseCentralPanel(in: &panels)
                 result.lights = panels
             }
         }
         return result
     }
 
-    private static func chooseCentralPanel(in panels: inout [URL]) throws {
-        guard panels.count >= 3 else { return }
+    static func chooseCentralPanel(in panels: inout [URL]) throws -> Bool {
+        guard panels.count >= 3 else { return false }
         var directions: [SIMD3<Double>] = []
         for panel in panels {
             try Task.checkCancellation()
@@ -568,7 +568,7 @@ enum StackInputService {
                   case .string(let raAxis) = headers["CTYPE1"], raAxis.hasPrefix("RA---"),
                   case .string(let decAxis) = headers["CTYPE2"], decAxis.hasPrefix("DEC--"),
                   case .number(let ra) = headers["CRVAL1"], ra.isFinite,
-                  case .number(let dec) = headers["CRVAL2"], abs(dec) <= 90 else { return }
+                  case .number(let dec) = headers["CRVAL2"], abs(dec) <= 90 else { return false }
             let longitude = ra * .pi / 180
             let latitude = dec * .pi / 180
             directions.append(.init(cos(latitude) * cos(longitude), cos(latitude) * sin(longitude), sin(latitude)))
@@ -577,7 +577,7 @@ enum StackInputService {
         // A spherical mean handles panels on either side of zero hours of RA.
         let sum = directions.reduce(.zero, +)
         let length = sqrt(sum.x * sum.x + sum.y * sum.y + sum.z * sum.z)
-        guard length >= 1e-10 else { return }
+        guard length >= 1e-10 else { return false }
         let center = sum / length
         let distances = directions.map { point in
             let similarity = point.x * center.x + point.y * center.y + point.z * center.z
@@ -587,6 +587,7 @@ enum StackInputService {
             let panel = panels.remove(at: anchor)
             panels.insert(panel, at: 0)
         }
+        return true
     }
 }
 
