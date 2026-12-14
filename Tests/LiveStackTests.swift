@@ -2134,6 +2134,42 @@ final class LiveStackFilterSessionTests: XCTestCase {
 }
 
 final class MosaicStackingBoundaryTests: XCTestCase {
+    func testCoverageCountsMinimumChannelDepthAndUsesCoveredPixelsForOverlap() throws {
+        let counts: [UInt32] = [0, 1, 1, 1, 1, 1, 3, 2, 2, 3, 4, 3, 4, 4, 4, 12, 12, 12]
+        let image = [Float](repeating: 0, count: counts.count)
+        let coverage = try counts.withUnsafeBufferPointer { counts in
+            try image.withUnsafeBufferPointer { image in
+                try MosaicCoverage.analyze(width: 3, height: 2, channels: 3, counts: counts, image: image)
+            }
+        }
+        XCTAssertEqual(coverage.map, [0, 1, 2, 3, 4, 4])
+        XCTAssertEqual(coverage.fill, 5.0 / 6)
+        XCTAssertEqual(coverage.overlap, 0.8)
+        XCTAssertEqual(coverage.meanDepth, 22.0 / 5)
+        XCTAssertEqual(coverage.peak, 12)
+        XCTAssertNil(coverage.medianSeamStep)
+    }
+
+    func testSeamEstimateRemovesLinearGradientWhileMapKeepsExactCounts() throws {
+        let width = 800, height = 200
+        let counts: [UInt32] = (0..<(width * height)).map { $0 % width < 400 ? 1 : 2 }
+        let image = (0..<(width * height)).map { index -> Float in
+            let x = index % width
+            return Float(x + (x < 400 ? 0 : 7))
+        }
+        let coverage = try counts.withUnsafeBufferPointer { counts in
+            try image.withUnsafeBufferPointer { image in
+                try MosaicCoverage.analyze(width: width, height: height, channels: 1, counts: counts, image: image)
+            }
+        }
+        XCTAssertEqual(coverage.medianSeamStep, 7)
+        XCTAssertEqual(coverage.width, 400)
+        XCTAssertEqual(coverage.height, 100)
+        XCTAssertEqual(coverage.covered, width * height)
+        XCTAssertEqual(coverage.overlap, 0.5)
+        XCTAssertEqual(Array(coverage.map[199...200]), [1, 2])
+    }
+
     func testBackgroundMatchingConsumesTheMosaicAndCleansScratch() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -2165,6 +2201,11 @@ final class MosaicStackingBoundaryTests: XCTestCase {
             cancellation: .init(), progress: { _ in })
         XCTAssertTrue(result.matchedMosaicBackgrounds)
         XCTAssertEqual(result.acceptedFrames, 2)
+        let coverage = try XCTUnwrap(result.mosaicDiagnostics?.coverage)
+        XCTAssertEqual(coverage.peak, 2)
+        XCTAssertGreaterThan(coverage.overlap, 0)
+        XCTAssertLessThan(coverage.overlap, 1)
+        XCTAssertTrue(result.snrAnalysis.points.isEmpty)
         XCTAssertEqual(try Data(contentsOf: first), original)
         XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: root.path)),
             [first.lastPathComponent, second.lastPathComponent, output.lastPathComponent])
@@ -2303,6 +2344,13 @@ final class MosaicStackingBoundaryTests: XCTestCase {
             XCTAssertTrue(result.referenceNote?.contains("Expanded mosaic canvas") == true)
             XCTAssertTrue(result.referenceNote?.contains("Mosaic reference: \((gpu ? second : first).lastPathComponent).") == true)
             XCTAssertNil(result.transientNote, result.transientNote ?? "")
+            let diagnostics = try XCTUnwrap(result.mosaicDiagnostics)
+            let coverage = try XCTUnwrap(diagnostics.coverage)
+            XCTAssertEqual(coverage.peak, 2)
+            XCTAssertGreaterThan(coverage.meanDepth, 1)
+            XCTAssertLessThan(coverage.meanDepth, 2)
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(diagnostics.medianRms), 0)
+            XCTAssertTrue(result.snrAnalysis.points.isEmpty)
             let rendered = try SeizaCore.render(url: output, maxDimension: 1024)
             XCTAssertGreaterThan(rendered.image.width, 160)
             XCTAssertEqual(try Data(contentsOf: first), before[0])

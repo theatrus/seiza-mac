@@ -946,6 +946,12 @@ struct ImageStackDisposition: Decodable, Sendable {
     let source: String?
     let accepted: Bool
     let reason: String?
+    var diagnostics: RegistrationDiagnostics? = nil
+
+    struct RegistrationDiagnostics: Decodable, Sendable {
+        let matchedStars: Int
+        let registrationRmsPixels: Double?
+    }
 }
 
 struct ImageStackProgress: Sendable {
@@ -987,6 +993,7 @@ struct ImageStackResult: Sendable {
     var transientNote: String? = nil
     var referenceNote: String? = nil
     var matchedMosaicBackgrounds = false
+    var mosaicDiagnostics: MosaicStackDiagnostics? = nil
 }
 
 struct ImageStackBatchResult: Sendable {
@@ -1198,7 +1205,7 @@ enum ImageStackEngine {
         }
         var dispositions: [ImageStackDisposition] = []
         var unreadableFrames = 0
-        let snrDepths = StackSnrMeasurementSchedule.depths(
+        let snrDepths = expanded ? nil : StackSnrMeasurementSchedule.depths(
             totalFrames: request.inputs.count)
         var snrAttemptedDepths: Set<Int> = []
         var snrSamples: [StackSnrMeasurement] = []
@@ -1353,8 +1360,11 @@ enum ImageStackEngine {
             rejectedFrames: rejectedBeforeFinish
         ))
 
+        let coverage: MosaicCoverage?
         do {
             if let reintegrated {
+                coverage = expanded ? try reintegrated.readCoverage(cancellation: cancellation) : nil
+                if cancellation.isCancelled { throw CancellationError() }
                 try reintegrated.writeFITS(to: request.output.path)
             } else {
                 errorPointer = nil
@@ -1363,6 +1373,7 @@ enum ImageStackEngine {
                         &errorPointer, fallback: "Seiza returned an invalid stacking response."))
                 }
                 defer { seiza_stack_snapshot_free(snapshot) }
+                coverage = expanded ? try MosaicCoverage.read(snapshot, cancellation: cancellation) : nil
                 if cancellation.isCancelled { throw CancellationError() }
                 try LiveStackAtomicFITS.write(to: request.output.path) {
                     stagingPath, stagingError in
@@ -1387,7 +1398,8 @@ enum ImageStackEngine {
             referenceNote: referenceNote.map {
                 mosaicScratch == nil ? $0 : $0 + " Final integration ran with overlap matching enabled."
             },
-            matchedMosaicBackgrounds: mosaicScratch != nil
+            matchedMosaicBackgrounds: mosaicScratch != nil,
+            mosaicDiagnostics: expanded ? MosaicStackDiagnostics(coverage: coverage, dispositions: dispositions) : nil
         )
     }
 
@@ -1396,13 +1408,13 @@ enum ImageStackEngine {
     /// the stack; the first failure is kept as a warning.
     private static func tryMeasureSnr(
         _ liveStacker: OpaquePointer?,
-        scheduledDepths: Set<Int>,
+        scheduledDepths: Set<Int>?,
         attemptedDepths: inout Set<Int>,
         samples: inout [StackSnrMeasurement],
         warning: inout String?,
         includeCurrentDepth: Bool
     ) {
-        guard let liveStacker else { return }
+        guard let liveStacker, let scheduledDepths else { return }
         let accepted = Int(seiza_live_stacker_accepted_frames(liveStacker))
         guard accepted > 0 else { return }
         if includeCurrentDepth {

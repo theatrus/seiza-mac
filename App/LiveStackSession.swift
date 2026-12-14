@@ -176,6 +176,11 @@ final class LiveStackFinishedSnapshot: @unchecked Sendable {
         pointer.map { Int(seiza_stack_snapshot_rejected_frames($0)) } ?? 0
     }
 
+    func readCoverage(cancellation: ImageStackCancellation) throws -> MosaicCoverage? {
+        guard let pointer else { throw LiveStackSessionError.closed }
+        return try MosaicCoverage.read(pointer, cancellation: cancellation)
+    }
+
     func writeFITS(to path: String) throws {
         guard let pointer else { throw LiveStackSessionError.closed }
         try StackInputProtection.validate(output: URL(fileURLWithPath: path), sources: protectedSources)

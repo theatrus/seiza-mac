@@ -677,7 +677,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             }
             return line
         }
-        lines.append(contentsOf: result.results.compactMap(\.referenceNote))
+        lines.append(contentsOf: result.results.compactMap { single in
+            single.mosaicDiagnostics == nil ? single.referenceNote : nil
+        })
         let warnings = Set(result.results.compactMap(\.snrWarning))
         lines.append(contentsOf: warnings.sorted())
         for single in result.results {
@@ -689,7 +691,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         alert.informativeText = lines.joined(separator: "\n")
         alert.alertStyle = .informational
         alert.addButton(withTitle: "Done")
-        if result.results.count == 1, let single = result.results.first,
+        let mosaics = result.results.filter { $0.mosaicDiagnostics != nil }
+        if !mosaics.isEmpty {
+            let accessory = ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(mosaics, id: \.output) { single in
+                        if let diagnostics = single.mosaicDiagnostics {
+                            MosaicCoverageView(diagnostics: diagnostics, canvasNote: single.referenceNote,
+                                outputName: result.results.count > 1 ? single.output.lastPathComponent : nil)
+                        }
+                    }
+                }
+                .padding(.trailing, 12)
+                .padding(.vertical, 2)
+            }
+            .frame(width: 420, height: min(390, max(180, (window.screen?.visibleFrame.height ?? 800) - 300)))
+            let hosting = NSHostingView(rootView: accessory)
+            hosting.setFrameSize(hosting.fittingSize)
+            alert.accessoryView = hosting
+        } else if result.results.count == 1, let single = result.results.first,
            single.snrAnalysis.points.count > 1 {
             let analysis = single.snrAnalysis
             let accessory = VStack(alignment: .leading, spacing: 8) {
