@@ -215,7 +215,16 @@ final class ImageDocumentModel: ObservableObject {
     }
     private var flatInspectionGeneration = 0
     @Published private(set) var loadState: LoadState = .loading
-    @Published private(set) var solveState: SolveState = .idle
+    @Published private(set) var solveState: SolveState = .idle {
+        didSet {
+            if case .solved(let solution) = solveState {
+                rankedSolveObjects = SolveLabelLayout.ranked(solution.objectPositions)
+            } else {
+                rankedSolveObjects = []
+            }
+        }
+    }
+    private(set) var rankedSolveObjects: [SolveObjectPoint] = []
     @Published private(set) var starAnalysisState: StarAnalysisState = .idle
     @Published private(set) var previewImage: CGImage?
     @Published private(set) var image: CGImage?

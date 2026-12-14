@@ -372,6 +372,9 @@ Plate solving runs locally when you press **Solve** or request a video operation
 that needs sky coordinates. It sends no image or catalog data off the Mac.
 Choose overlays for named and field stars, deep-sky catalogs, OpenNGC outlines,
 transients, comets, asteroids, detections, the coordinate grid, and field center.
+The viewer keeps solve labels at a consistent size and gives prominent objects
+priority when the field is crowded. Zoom in to reveal more labels, or hide a
+catalog to make room for others. Exported overlays use the image scale.
 Export a solved image's linear or SIP solution as a standard header-only FITS
 `.wcs` sidecar.
 
