@@ -143,6 +143,7 @@ struct ImageStackOptions: Equatable, Sendable {
     var canvasMode = StackCanvasMode.fixed
     // An automatic limit is resolved as each expanded mosaic is planned.
     var maximumCanvasMegasamples: Int?
+    var learnsMosaicDefects = true
 
     var normalization = StackNormalizationMode.global
     var localTileSize = 256
@@ -542,6 +543,48 @@ struct StackChannelReferenceSelection: Decodable, Sendable {
 /// The caller owns the returned handle. An external alignment image opens an
 /// empty accumulator; its selected channel light must be pushed first.
 enum StackNativeOpener {
+    static func learnMosaicDefects(
+        paths: [String], options: ImageStackOptions, calibration: ImageStackCalibration,
+        cancellation: ImageStackCancellation
+    ) throws -> (optionsJSON: String, note: String) {
+        if cancellation.isCancelled { throw CancellationError() }
+        let sources = String(decoding: try JSONEncoder().encode(paths), as: UTF8.self)
+        let detectionOptions = """
+            {"sigma":5,"persistence":0.6,"maximum_frames":16,"gpu":\(try options.gpuJSON)}
+            """
+        var error: UnsafeMutablePointer<CChar>?
+        defer { if let error { seiza_string_free(error) } }
+        let response = sources.withCString { sources in
+            withOptionalCString(calibration.bias?.path) { bias in
+                withOptionalCString(calibration.flat?.path) { flat in
+                    detectionOptions.withCString {
+                        seiza_stack_detect_defects_json(sources, bias, nil, flat, 0, $0, &error)
+                    }
+                }
+            }
+        }
+        defer { if let response { seiza_string_free(response) } }
+        if cancellation.isCancelled { throw CancellationError() }
+        guard let response else {
+            throw ImageStackError.core(CalibrationService.takeOwnedError(&error, fallback: "Could not learn sensor defects."))
+        }
+        let data = Data(bytes: response, count: strlen(response))
+        guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let defects = result["defects"] as? [String: Any],
+              let frames = defects["frames"] as? Int, let pixels = defects["pixels"] as? [Any] else {
+            throw ImageStackError.core("Seiza returned an invalid sensor defect map.")
+        }
+        guard frames >= 3 else {
+            throw ImageStackError.invalidRequest("Fewer than three compatible lights could be read for defect learning.")
+        }
+        guard var prepared = try JSONSerialization.jsonObject(with: options.jsonData) as? [String: Any] else {
+            throw ImageStackError.core("Could not encode stacking options.")
+        }
+        prepared["defects"] = defects
+        let json = try JSONSerialization.data(withJSONObject: prepared, options: [.sortedKeys])
+        return (String(decoding: json, as: UTF8.self), "Learned \(pixels.count) sensor defects from \(frames) lights.")
+    }
+
     static func openExpanded(
         paths: [String], optionsJSON: String, calibration: ImageStackCalibration,
         maximumMegasamples manualLimit: Int?, cancellation: ImageStackCancellation,
@@ -710,6 +753,21 @@ enum StackInputProtection {
 }
 
 enum StackReferenceSelector {
+    static func mosaicOrder(_ urls: [URL]) throws -> [URL] {
+        let request = String(decoding: try JSONEncoder().encode(urls.map(\.path)), as: UTF8.self)
+        var error: UnsafeMutablePointer<CChar>?
+        defer { if let error { seiza_string_free(error) } }
+        guard let result = request.withCString({ seiza_stack_mosaic_order_json($0, &error) }) else {
+            throw ImageStackError.core(CalibrationService.takeOwnedError(&error, fallback: "Could not order mosaic lights."))
+        }
+        defer { seiza_string_free(result) }
+        let order = try JSONDecoder().decode([Int].self, from: Data(bytes: result, count: strlen(result)))
+        guard order.count == urls.count, Set(order) == Set(urls.indices) else {
+            throw ImageStackError.core("Seiza returned an invalid mosaic order.")
+        }
+        return order.map { urls[$0] }
+    }
+
     /// Synchronous native scoring; callers run this away from the main actor.
     /// One frame at a time bounds memory use. Cancellation is checked around
     /// the call because this C ABI does not provide a cancellation callback.
@@ -770,8 +828,15 @@ struct ImageStackRequest: Sendable {
     let calibration: ImageStackCalibration
     let referenceImage: URL?
     let choosesReferenceAutomatically: Bool
+    let mosaicReference: URL?
+    let inputsArePrestacked: Bool
     let additionalProtectedSources: [URL]
     let libraryPlan: LibraryPreparedPlan?
+
+    var canLearnMosaicDefects: Bool {
+        options.canvasMode == .expanded && options.learnsMosaicDefects && inputs.count >= 3
+            && libraryPlan == nil && calibration.dark == nil && !inputsArePrestacked
+    }
 
     var protectedSources: [URL] {
         inputs + additionalProtectedSources + (libraryPlan?.review.sources.map { URL(fileURLWithPath: $0.path) } ?? []) + [calibration.bias, calibration.dark, calibration.flat, referenceImage].compactMap { $0 }
@@ -785,6 +850,8 @@ struct ImageStackRequest: Sendable {
         calibration: ImageStackCalibration,
         referenceImage: URL? = nil,
         choosesReferenceAutomatically: Bool = false,
+        mosaicReference: URL? = nil,
+        inputsArePrestacked: Bool = false,
         additionalProtectedSources: [URL] = [],
         libraryPlan: LibraryPreparedPlan? = nil
     ) {
@@ -795,6 +862,8 @@ struct ImageStackRequest: Sendable {
         self.calibration = calibration
         self.referenceImage = referenceImage
         self.choosesReferenceAutomatically = choosesReferenceAutomatically
+        self.mosaicReference = mosaicReference
+        self.inputsArePrestacked = inputsArePrestacked
         self.additionalProtectedSources = additionalProtectedSources
         self.libraryPlan = libraryPlan
     }
@@ -1010,32 +1079,50 @@ enum ImageStackEngine {
         ))
 
         if let plan = request.libraryPlan { try CalibrationLibraryService.verify(plan.review.sources) }
-        let optionsJSON = String(decoding: try request.options.jsonData, as: UTF8.self)
+        var optionsJSON = String(decoding: try request.options.jsonData, as: UTF8.self)
         var errorPointer: UnsafeMutablePointer<CChar>?
-        var candidates = [request.inputs[0]]
+        let expanded = request.options.canvasMode == .expanded
+        var orderedInputs = expanded ? try StackReferenceSelector.mosaicOrder(request.inputs) : request.inputs
+        if cancellation.isCancelled { throw CancellationError() }
+        let defaultReference = expanded ? request.mosaicReference ?? orderedInputs[0] : orderedInputs[0]
+        var candidates = [defaultReference]
         if request.choosesReferenceAutomatically {
             progress(ImageStackProgress(phase: .preparing,
                 message: "Scoring \(request.inputs.count) channel reference candidates…",
                 completedFrames: 0, totalFrames: request.inputs.count, acceptedFrames: 0, rejectedFrames: 0))
-            let ranked = try StackReferenceSelector.choose(request.inputs)
+            let ranked = try StackReferenceSelector.choose(orderedInputs)
             if cancellation.isCancelled { throw CancellationError() }
-            candidates = ranked.candidateIndices.map { request.inputs[$0] }
+            candidates = ranked.candidateIndices.map { orderedInputs[$0] }
         }
         progress(ImageStackProgress(phase: .preparing,
             message: request.referenceImage == nil ? "Opening channel reference…"
                 : "Aligning channel reference to shared image (up to \(candidates.count) candidates)…",
             completedFrames: 0, totalFrames: request.inputs.count, acceptedFrames: 0, rejectedFrames: 0))
-        let expanded = request.options.canvasMode == .expanded
         var canvasNote: String?
         let opened: (handle: OpaquePointer, selection: StackChannelReferenceSelection?)
         if expanded {
             let anchor = candidates[0]
-            let paths = ([anchor] + request.inputs.filter { $0 != anchor }).map(\.path)
+            guard orderedInputs.contains(anchor) else {
+                throw ImageStackError.invalidRequest("Choose a mosaic reference from the selected lights.")
+            }
+            orderedInputs = [anchor] + orderedInputs.filter { $0 != anchor }
+            let paths = orderedInputs.map(\.path)
+            var defectNote: String?
+            if request.canLearnMosaicDefects {
+                progress(ImageStackProgress(phase: .preparing,
+                    message: "Learning sensor defects from dithered lights…",
+                    completedFrames: 0, totalFrames: paths.count, acceptedFrames: 0, rejectedFrames: 0))
+                let prepared = try StackNativeOpener.learnMosaicDefects(paths: paths,
+                    options: request.options, calibration: request.calibration, cancellation: cancellation)
+                optionsJSON = prepared.optionsJSON
+                defectNote = prepared.note
+            }
             let plan = try StackNativeOpener.openExpanded(paths: paths, optionsJSON: optionsJSON,
                 calibration: request.calibration, maximumMegasamples: request.options.maximumCanvasMegasamples,
                 cancellation: cancellation, libraryPlan: request.libraryPlan)
             opened = (plan.handle, nil)
-            canvasNote = plan.note
+            canvasNote = [plan.note, "Mosaic reference: \(anchor.lastPathComponent).", defectNote]
+                .compactMap { $0 }.joined(separator: " ")
         } else if let plan = request.libraryPlan {
             // Each ranked candidate must open with its own complete calibration
             // gate. A failed open owns no state and cannot leak the previous set.
@@ -1081,7 +1168,7 @@ enum ImageStackEngine {
 
         if cancellation.isCancelled { throw CancellationError() }
         let chosen = URL(fileURLWithPath: opened.selection?.channelReferencePath ?? candidates[0].path)
-        let orderedInputs = [chosen] + request.inputs.filter { $0.path != chosen.path }
+        if !expanded { orderedInputs = [chosen] + request.inputs.filter { $0.path != chosen.path } }
         let initialCount = !expanded && request.referenceImage == nil ? 1 : 0
         let referenceNote = canvasNote ?? opened.selection.map { selection in
             "Alignment image: \(request.referenceImage!.lastPathComponent). " + selection.summary
@@ -1586,6 +1673,8 @@ struct ImageStackWorkflowView: View {
     private var allAccessURLs: [URL] { sourceAccessURLs + frameImporter.accessURLs }
     private var protectedSources: [URL] { urls + importedSources + allAccessURLs + providedCalibration }
     private var lightURLs: [URL] { importedFrames?.lights ?? [] }
+    private var usesPrestackedPanels: Bool { importedFrames?.kind == .panels }
+    private var usesNewestMosaicReference: Bool { options.canvasMode == .expanded && !usesPrestackedPanels }
     let onComplete: (ImageStackBatchResult) -> Void
 
     let onClose: () -> Void
@@ -1964,8 +2053,11 @@ struct ImageStackWorkflowView: View {
                                 stackGroups.count == 1 ? "Channel Reference" : "\(group.title) Channel Reference",
                                 selection: referenceBinding(for: group)
                             ) {
+                                if usesNewestMosaicReference {
+                                    Text("Newest capture").tag(nil as URL?)
+                                }
                                 ForEach(group.inputs, id: \.self) { url in
-                                    Text(url.lastPathComponent).tag(url)
+                                    Text(url.lastPathComponent).tag(Optional(url))
                                 }
                             }
                             .disabled(group.inputs.isEmpty || automaticReferenceGroups.contains(group.id))
@@ -2061,6 +2153,8 @@ struct ImageStackWorkflowView: View {
 
                     DisclosureGroup("Registration and Canvas Limits", isExpanded: $showsAdvancedOptions) {
                         if options.canvasMode == .expanded {
+                            Toggle("Learn sensor defects from dithered lights", isOn: $options.learnsMosaicDefects)
+                                .disabled(usesPrestackedPanels || calibrationSource == .automatic || calibration.dark != nil)
                             Toggle("Automatic Canvas Memory Limit", isOn: Binding(
                                 get: { options.maximumCanvasMegasamples == nil },
                                 set: { automatic in
@@ -2326,21 +2420,28 @@ struct ImageStackWorkflowView: View {
         )
     }
 
-    private func referenceBinding(for group: ImageStackGroup) -> Binding<URL> {
+    private func referenceBinding(for group: ImageStackGroup) -> Binding<URL?> {
         Binding(
             get: {
                 if let reference = referenceURLs[group.id], group.inputs.contains(reference) {
                     return reference
                 }
-                return group.inputs[0]
+                return usesNewestMosaicReference ? nil : group.inputs.first
             },
             set: { referenceURLs[group.id] = $0 }
         )
     }
 
     private func orderedInputs(for group: ImageStackGroup) -> [URL] {
-        let reference = referenceBinding(for: group).wrappedValue
+        guard let reference = referenceBinding(for: group).wrappedValue else { return group.inputs }
         return [reference] + group.inputs.filter { $0 != reference }
+    }
+
+    private func mosaicReference(for group: ImageStackGroup, available: [URL]) -> URL? {
+        if let reference = referenceBinding(for: group).wrappedValue, available.contains(reference) {
+            return reference
+        }
+        return usesPrestackedPanels ? available.first : nil
     }
 
     @ViewBuilder
@@ -2559,6 +2660,7 @@ struct ImageStackWorkflowView: View {
             return ImageStackJob(group: group, request: ImageStackRequest(inputs: inputs, output: output,
                 outputAccessURL: outputSelection.accessURL, options: stackOptions, calibration: ImageStackCalibration(),
                 referenceImage: referenceImage, choosesReferenceAutomatically: automaticReferenceGroups.contains(group.id),
+                mosaicReference: mosaicReference(for: group, available: inputs), inputsArePrestacked: usesPrestackedPanels,
                 additionalProtectedSources: protectedSources, libraryPlan: plan))
         }
     }
@@ -2589,6 +2691,8 @@ struct ImageStackWorkflowView: View {
                             : calibration),
                     referenceImage: referenceImage,
                     choosesReferenceAutomatically: automaticReferenceGroups.contains(group.id),
+                    mosaicReference: mosaicReference(for: group, available: group.inputs),
+                    inputsArePrestacked: usesPrestackedPanels,
                     additionalProtectedSources: protectedSources
                 )
             )

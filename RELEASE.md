@@ -42,7 +42,7 @@ Create a release branch and update all version surfaces:
   adopts a newer Seiza core (the About panel reads its package version and
   source commit from the linked crate);
 - the current-version DMG link and screenshots in `README.md`; and
-- release notes or workflow behavior when the release format changes.
+- user-facing release notes in `docs/releases/vMAJOR.MINOR.PATCH.md` for GitHub and the Sparkle appcast.
 
 Run the same unsigned validation as CI:
 
