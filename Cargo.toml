@@ -3,13 +3,13 @@ resolver = "3"
 members = ["Rust/seiza-analysis", "Rust/seiza-mac-core"]
 
 [workspace.dependencies]
-seiza-analysis = "=0.29.0"
+seiza-analysis = "=0.31.0"
 seiza-fits = "=0.15.0"
 seiza-image-io = "=0.20.0"
-seiza-stacking = "=0.82.0"
+seiza-stacking = "=0.84.0"
 
 [patch.crates-io]
-# Published analysis 0.29.0 with progress and cancellation checkpoints.
+# Published analysis 0.31.0 with progress and cancellation checkpoints.
 seiza-analysis = { path = "Rust/seiza-analysis" }
 
 [profile.release]

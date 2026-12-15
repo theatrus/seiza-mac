@@ -1,6 +1,6 @@
 [package]
 name = "seiza-mac-core"
-version = "0.11.0"
+version = "0.11.1"
 edition = "2024"
 rust-version = "1.92"
 license = "Apache-2.0"
@@ -10,15 +10,15 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
-seiza-cabi = "=0.72.3"
-seiza = "=0.72.3"
+seiza-cabi = "=0.72.5"
+seiza = "=0.72.5"
 seiza-analysis.workspace = true
 tempfile = "3"
 seiza-download = "=0.16.0"
 seiza-fits.workspace = true
 seiza-image-io.workspace = true
 serde = { version = "1", features = ["derive"] }
-seiza-compose = "=0.18.0"
+seiza-compose = "=0.20.0"
 seiza-stacking.workspace = true
 seiza-stretch = "=0.9.0"
 sha2 = "0.11"
