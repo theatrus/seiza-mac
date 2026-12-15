@@ -3658,6 +3658,21 @@ final class ColorToolsIntegrationTests: XCTestCase {
     }
 }
 
+final class AIFileToolTests: XCTestCase {
+    func testStarRemovalRequestSavesFourLayersAndUsesRetentionShares() throws {
+        let settings = AIFileToolSettings(tool: .starless, halos: 0.25, galaxies: 1)
+        let result = try AIFileResult(layers: settings.layers)
+        let data = Data(try settings.request(output: result, starData: "/catalog/stars.bin", objects: "/catalog/objects.bin").utf8)
+        let request = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let paths = try XCTUnwrap(request["outputs"] as? [String: String])
+        XCTAssertEqual(Set(paths.keys), ["starless", "stars", "spikes", "galaxies"])
+        XCTAssertEqual(paths["spikes"], result.url(for: .spikes).path)
+        let kept = try XCTUnwrap(request["kept"] as? [String: Double])
+        XCTAssertEqual(kept, ["halos": 0.25, "galaxies": 1])
+        XCTAssertEqual(request["sources"] as? [String: String], ["starData": "/catalog/stars.bin", "objects": "/catalog/objects.bin"])
+    }
+}
+
 final class DenoiseProcessingTests: XCTestCase {
     private let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .appendingPathComponent("Fixtures/NoiseModel")

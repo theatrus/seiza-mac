@@ -8,7 +8,7 @@ objects in it. Turn a finished image into a camera tour with depth, motion, and
 titles. Image processing and video encoding run locally; optional online
 stellar-distance lookup sends sky coordinates to astronomical catalogues.
 
-[**Download Seiza Desktop for Mac 0.10.7**](https://github.com/theatrus/seiza-mac/releases/download/v0.10.7/Seiza-0.10.7-universal.dmg) · [Release notes and other downloads](https://github.com/theatrus/seiza-mac/releases/latest)
+[**Download Seiza Desktop for Mac 0.11.0**](https://github.com/theatrus/seiza-mac/releases/download/v0.11.0/Seiza-0.11.0-universal.dmg) · [Release notes and other downloads](https://github.com/theatrus/seiza-mac/releases/latest)
 
 [Seiza Desktop website](https://seiza.fyi/#downloads) · [Core, CLI, and libraries](https://github.com/theatrus/seiza) ·
 [Seiza Desktop for Windows](https://github.com/theatrus/seiza-win) ·
@@ -32,6 +32,16 @@ If calibration is incomplete, the default stops and explains what needs attentio
 Plate solving and sky-panel analysis are optional, including for mosaics.
 
 ![The Stack tab shows selected lights, automatic calibration and the Stack action](docs/images/stacking-calibration/direct-stack.jpg)
+
+## New in 0.11.0
+
+Open a linear FITS or XISF image and choose **Processing → AI Sharpen and Star Removal**.
+**Star Removal** splits the full image into four aligned linear FITS layers:
+starless, stars, diffraction spikes, and galaxies. Preview each layer and save the
+set to one folder. Adjust how much halo and galaxy signal stays in the starless
+layer. **Sharpen** measures the star profiles in the full image and can export a
+sharpened linear FITS. The models download on first use and run locally.
+See the [0.11.0 release notes](docs/releases/v0.11.0.md).
 
 ## New in 0.10.7
 
@@ -480,7 +490,7 @@ and refits the whole frame as its window changes size.
 
 ## Download
 
-[**Download Seiza Desktop for Mac 0.10.7**](https://github.com/theatrus/seiza-mac/releases/download/v0.10.7/Seiza-0.10.7-universal.dmg), open it, and drag `Seiza.app` to Applications.
+[**Download Seiza Desktop for Mac 0.11.0**](https://github.com/theatrus/seiza-mac/releases/download/v0.11.0/Seiza-0.11.0-universal.dmg), open it, and drag `Seiza.app` to Applications.
 
 Or install with [Homebrew](https://brew.sh) from the
 [theatrus/homebrew-seiza tap](https://github.com/theatrus/homebrew-seiza):
