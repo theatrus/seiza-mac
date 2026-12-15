@@ -64,6 +64,7 @@ struct FITSStretchControlsView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     AIProcessingControls(model: model, settings: $ai, region: $region,
                                          fullPreview: $fullPreview, showOutline: $showOutline)
+                    AIFileToolControls(source: model.url)
                     Divider()
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {

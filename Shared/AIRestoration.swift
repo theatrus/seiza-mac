@@ -27,7 +27,7 @@ struct AIRegion: Equatable {
     }
 }
 
-final class AICancellation {
+final class AICancellation: @unchecked Sendable {
     let signal = seiza_cancel_signal_create()
     private let lock = NSLock()
     private var cancelled = false
@@ -54,9 +54,78 @@ final class AICancellation {
 }
 
 /// Each renderer retains its own file lease. Eviction never removes a file still being read.
-final class AILinearFile {
+final class AILinearFile: Sendable {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".fits")
     deinit { try? FileManager.default.removeItem(at: url) }
+}
+
+enum AIFileTool: String, CaseIterable, Sendable {
+    case sharpen, starless
+
+    var title: String { self == .sharpen ? "Sharpen" : "Star Removal" }
+    var suffix: String { self == .sharpen ? "sharpened" : "starless" }
+    var modelName: String { self == .sharpen ? "sharpen-v1-s102" : "starless-v1-x74" }
+}
+
+enum AIFileLayer: String, Sendable {
+    case starless, stars, spikes, galaxies, sharpened
+
+    var title: String { self == .spikes ? "Diffraction Spikes" : rawValue.capitalized }
+    var filename: String { (self == .spikes ? "diffraction-spikes" : rawValue) + ".fits" }
+}
+
+final class AIFileResult: Sendable {
+    let folder: URL
+    let layers: [AIFileLayer]
+
+    init(layers: [AIFileLayer]) throws {
+        self.layers = layers
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("seiza-model-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+    }
+
+    func url(for layer: AIFileLayer) -> URL { folder.appendingPathComponent(layer.filename) }
+
+    deinit { try? FileManager.default.removeItem(at: folder) }
+}
+
+struct AIFileToolSettings: Equatable, Sendable {
+    let tool: AIFileTool
+    var backend: String? = nil
+    var halos: Double? = nil
+    var galaxies: Double? = nil
+    var stars: Double? = nil
+    var detail: Double? = nil
+
+    var layers: [AIFileLayer] {
+        guard tool == .starless else { return [.sharpened] }
+        return [.starless, .stars, .spikes, .galaxies]
+    }
+
+    func request(output: AIFileResult) throws -> String {
+        let fields: [String: Any]
+        switch tool {
+        case .starless:
+            guard [halos, galaxies].allSatisfy({ $0.map { (0...1).contains($0) } ?? true }) else {
+                throw SeizaCoreError.message("Halo and galaxy retention must be between 0% and 100%.")
+            }
+            var kept: [String: Double] = [:]
+            kept["halos"] = halos
+            kept["galaxies"] = galaxies
+            let paths = Dictionary(uniqueKeysWithValues: output.layers.map { ($0.rawValue, output.url(for: $0).path) })
+            fields = ["outputs": paths, "kept": kept]
+        case .sharpen:
+            guard [stars, detail].allSatisfy({ $0.map { $0 > 0 && $0 <= 1 } ?? true }) else {
+                throw SeizaCoreError.message("Sharpening widths must be greater than 0% and at most 100%.")
+            }
+            var widths: [String: Double] = [:]
+            widths["stars"] = stars
+            widths["rest"] = detail
+            fields = widths
+        }
+        return String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self)
+    }
 }
 
 final class AIRestoration {
@@ -122,10 +191,10 @@ final class AIRestoration {
     }
 
     private func failure(_ error: UnsafeMutablePointer<CChar>?) -> Error {
-        SeizaCoreError.message(error.map { String(cString: $0) } ?? "The noise model could not complete this operation.")
+        SeizaCoreError.message(error.map { String(cString: $0) } ?? "The model could not complete this operation.")
     }
-    private func models() throws -> [Model] {
-        try native([Model].self) { seiza_model_list_json(store.path, $0) }.filter { $0.task == "denoise" }
+    private func models(task: String = "denoise") throws -> [Model] {
+        try native([Model].self) { seiza_model_list_json(store.path, $0) }.filter { $0.task == task }
     }
     func installed() throws -> [Model] { try lock.withLock { try models() } }
     func catalog() throws -> Catalog { try native(Catalog.self) { seiza_model_catalog_json(nil, $0) } }
@@ -139,8 +208,8 @@ final class AIRestoration {
                     else { return }
                     let sink = Unmanaged<AICancellation>.fromOpaque(context).takeUnretainedValue()
                     if let bytes = event["downloaded"] as? Double, let total = event["total"] as? Double, total > 0 {
-                        sink.report("Downloading noise model · " + (bytes / total).formatted(.percent.precision(.fractionLength(0))))
-                    } else { sink.report("Preparing noise model…") }
+                        sink.report("Downloading model · " + (bytes / total).formatted(.percent.precision(.fractionLength(0))))
+                    } else { sink.report("Preparing model…") }
                 }, context, error)
             }
         }
@@ -196,6 +265,59 @@ final class AIRestoration {
         }
         let requested = name ?? automaticModel
         return try installed.first { $0.name == requested } ?? download(requested, progress: progress)
+    }
+
+    func processFile(_ source: URL, settings: AIFileToolSettings, cancel: AICancellation) throws -> (AIFileResult, [String]) {
+        guard Self.supported else { throw SeizaCoreError.message("AI image processing requires Apple silicon.") }
+        let output = try AIFileResult(layers: settings.layers)
+        let request = try settings.request(output: output.url)
+        let tool = settings.tool
+        return try lock.withLock {
+            try cancel.check()
+            let stamp = try FileStamp(source)
+            let selected = try models(task: tool.rawValue).first { $0.name == tool.modelName }
+                ?? download(tool.modelName, progress: cancel)
+            try cancel.check()
+            guard selected.task == tool.rawValue else { throw SeizaCoreError.message("The installed model has the wrong task.") }
+            var openOptions = ["library": try runtimeLibrary().path]
+            openOptions["backend"] = settings.backend
+            let options = String(decoding: try JSONEncoder().encode(openOptions), as: UTF8.self)
+            var error: UnsafeMutablePointer<CChar>?
+            defer { seiza_string_free(error) }
+            cancel.report("Opening \(selected.name)…")
+            let handle = tool == .starless
+                ? seiza_starless_model_open(selected.path, options, &error)
+                : seiza_sharpen_model_open(selected.path, options, &error)
+            guard let handle else { throw failure(error) }
+            defer {
+                if tool == .starless { seiza_starless_model_free(handle) }
+                else { seiza_sharpen_model_free(handle) }
+            }
+            try cancel.check()
+            let context = Unmanaged.passUnretained(cancel).toOpaque()
+            let progress: SeizaModelProgressCallback = { channel, channels, tile, tiles, context in
+                guard let context else { return }
+                Unmanaged<AICancellation>.fromOpaque(context).takeUnretainedValue()
+                    .report("Channel \(channel + 1) of \(channels) · tile \(tile) of \(tiles)")
+            }
+            struct Report: Decodable { let notes: [String]? }
+            cancel.report(tool == .starless ? "Measuring and removing stars…" : "Measuring and sharpening stars…")
+            let report = try withExtendedLifetime(cancel) {
+                try native(Report.self) { errorOut in
+                    if tool == .starless {
+                        return seiza_starless_model_remove_stars_file(handle, source.path, request,
+                            progress, cancel.signal, context, errorOut)
+                    }
+                    return seiza_sharpen_model_sharpen_file(handle, source.path, output.url(for: .sharpened).path, request,
+                        progress, cancel.signal, context, errorOut)
+                }
+            }
+            try cancel.check()
+            guard try stamp == FileStamp(source) else {
+                throw SeizaCoreError.message("The source changed during processing. Generate a new preview.")
+            }
+            return (output, report.notes ?? [])
+        }
     }
 
     /// Inference and model replacement are serialized. Blending a different strength reuses the residual.
