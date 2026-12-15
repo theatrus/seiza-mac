@@ -103,7 +103,7 @@ struct AIFileToolSettings: Equatable, Sendable {
         return [.starless, .stars, .spikes, .galaxies]
     }
 
-    func request(output: AIFileResult) throws -> String {
+    func request(output: AIFileResult, starData: String? = nil, objects: String? = nil) throws -> String {
         let fields: [String: Any]
         switch tool {
         case .starless:
@@ -114,7 +114,10 @@ struct AIFileToolSettings: Equatable, Sendable {
             kept["halos"] = halos
             kept["galaxies"] = galaxies
             let paths = Dictionary(uniqueKeysWithValues: output.layers.map { ($0.rawValue, output.url(for: $0).path) })
-            fields = ["outputs": paths, "kept": kept]
+            var sources: [String: String] = [:]
+            sources["starData"] = starData
+            sources["objects"] = objects
+            fields = ["outputs": paths, "kept": kept, "sources": sources]
         case .sharpen:
             guard [stars, detail].allSatisfy({ $0.map { $0 > 0 && $0 <= 1 } ?? true }) else {
                 throw SeizaCoreError.message("Sharpening widths must be greater than 0% and at most 100%.")
@@ -267,11 +270,15 @@ final class AIRestoration {
         return try installed.first { $0.name == requested } ?? download(requested, progress: progress)
     }
 
-    func processFile(_ source: URL, settings: AIFileToolSettings, cancel: AICancellation) throws -> (AIFileResult, [String]) {
+    func processFile(_ source: URL, settings: AIFileToolSettings, catalogDirectory: URL?,
+                     cancel: AICancellation) throws -> (AIFileResult, [String]) {
         guard Self.supported else { throw SeizaCoreError.message("AI image processing requires Apple silicon.") }
         let output = try AIFileResult(layers: settings.layers)
-        let request = try settings.request(output: output.url)
         let tool = settings.tool
+        let catalog = try (tool == .starless ? catalogDirectory : nil).map {
+            try SeizaCore.catalogStatus(catalogDirectory: $0)
+        }
+        let request = try settings.request(output: output, starData: catalog?.starCatalog.path, objects: catalog?.objects.path)
         return try lock.withLock {
             try cancel.check()
             let stamp = try FileStamp(source)

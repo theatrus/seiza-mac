@@ -418,7 +418,7 @@ struct AIFileToolControls: View {
                             }
                         }
                         Text(tool == .starless
-                            ? "Splits the full linear image into starless, stars, diffraction spikes, and galaxies. Keep controls how much signal stays in the starless layer."
+                            ? "Splits the full linear image into four layers. Galaxy separation uses the plate solution in the file and your object catalog. Keep controls how much signal stays in the starless layer."
                             : "Sharpens the full linear image using its measured star profiles.")
                             .font(.caption).foregroundStyle(.secondary)
                         Text("The model downloads on first use.")
@@ -480,6 +480,7 @@ struct AIFileToolControls: View {
         clearResult()
         let source = source
         let settings = settings
+        let catalog = settings.tool == .starless ? CatalogAccess.resolve() : nil
         let signal = AICancellation { message in
             DispatchQueue.main.async { if cancel != nil { status = message } }
         }
@@ -490,8 +491,13 @@ struct AIFileToolControls: View {
             do {
                 let (output, images, inputNotes) = try await Task.detached(priority: .userInitiated) {
                     let access = source.startAccessingSecurityScopedResource()
-                    defer { if access { source.stopAccessingSecurityScopedResource() } }
-                    let (output, notes) = try AIRestoration.shared.processFile(source, settings: settings, cancel: signal)
+                    let catalogAccess = catalog?.startAccessingSecurityScopedResource() ?? false
+                    defer {
+                        if access { source.stopAccessingSecurityScopedResource() }
+                        if catalogAccess { catalog?.stopAccessingSecurityScopedResource() }
+                    }
+                    let (output, notes) = try AIRestoration.shared.processFile(source, settings: settings,
+                        catalogDirectory: catalog, cancel: signal)
                     var images: [AIFileLayer: CGImage] = [:]
                     for item in output.layers {
                         try signal.check()
