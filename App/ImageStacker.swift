@@ -145,6 +145,7 @@ struct ImageStackOptions: Equatable, Sendable {
     var maximumCanvasMegasamples: Int?
     var learnsMosaicDefects = true
     var matchesMosaicBackgrounds = false
+    var correctsMosaicGradient = false
 
     var supportsMosaicBackgroundMatching: Bool {
         canvasMode == .expanded && removesTransients
@@ -193,6 +194,9 @@ struct ImageStackOptions: Equatable, Sendable {
         }
         if matchesMosaicBackgrounds && !supportsMosaicBackgroundMatching {
             return "Matching backgrounds requires an expanded mosaic, Global or Local background normalization, and final transient removal."
+        }
+        if correctsMosaicGradient && !matchesMosaicBackgrounds {
+            return "Correcting broad edge gradients requires matching panel backgrounds."
         }
         if let maximumCanvasMegasamples, !(1...4096).contains(maximumCanvasMegasamples) {
             return "Canvas limit must be between 1 and 4096 million samples."
@@ -316,15 +320,17 @@ private struct StackOptionsPayload: Encodable {
     let demosaic: String?
     let cfaIntegration: String?
     let matchMosaicBackgrounds: Bool?
+    let correctMosaicGradient: Bool?
 
     enum CodingKeys: String, CodingKey {
         case gpu, registration, normalization, rejection, acceptance, cosmetic, weighting
-        case interpolation, demosaic, matchMosaicBackgrounds
+        case interpolation, demosaic, matchMosaicBackgrounds, correctMosaicGradient
         case cfaIntegration = "cfa_integration"
     }
 
     init(options: ImageStackOptions) {
         matchMosaicBackgrounds = options.matchesMosaicBackgrounds ? true : nil
+        correctMosaicGradient = options.correctsMosaicGradient ? true : nil
         gpu = options.useGPU && options.gpuBudgetMiB == 0 ? nil : GPUPayload(enabled: options.useGPU, memory_bytes: options.gpuBudgetMiB == 0 ? nil : options.gpuBudgetMiB * 1_048_576)
         registration = RegistrationPayload(
             maximumDriftPixels: options.maximumDriftPixels,
@@ -1736,6 +1742,8 @@ struct ImageStackWorkflowView: View {
     @State private var automaticReferenceGroups: Set<String> = []
     @State private var referenceImage: URL?
     @State private var options = ImageStackOptions()
+    @State private var matchesMosaicBackgrounds = true
+    @State private var correctsMosaicGradient = true
     @State private var lastManualCanvasLimit = 256
     @State private var calibration = ImageStackCalibration()
     @State private var calibrationSource = StackCalibrationSource.masters
@@ -1811,9 +1819,6 @@ struct ImageStackWorkflowView: View {
         .onChange(of: providedCalibration) { _, _ in analyzeCalibration() }
         .onChange(of: libraryModel.preferences.reviewInputs) { _, _ in analyzeCalibration() }
         .onChange(of: calibrationSource) { _, _ in analyzeCalibration() }
-        .onChange(of: options.supportsMosaicBackgroundMatching) { _, supported in
-            if !supported { options.matchesMosaicBackgrounds = false }
-        }
         .onDisappear {
             importTask?.cancel()
             libraryModel.task?.cancel()
@@ -1964,6 +1969,22 @@ struct ImageStackWorkflowView: View {
                             ? "Combine overlapping fields into a larger image."
                             : "Align exposures to a reference frame.")
                             .font(.caption).foregroundStyle(.secondary)
+                        if options.canvasMode == .expanded {
+                            let matchingAvailable = options.supportsMosaicBackgroundMatching
+                            let correctionAvailable = matchingAvailable && matchesMosaicBackgrounds
+                            Toggle("Match panel backgrounds in overlaps", isOn: $matchesMosaicBackgrounds)
+                                .disabled(!matchingAvailable)
+                            Text(matchingAvailable
+                                ? "Reduce visible seams between panels. Use flat-calibrated lights with similar gains. Temporary files use the output drive."
+                                : "In Processing, choose Global or Local background normalization and enable Remove transients after stacking.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Toggle("Correct broad edge gradients", isOn: $correctsMosaicGradient)
+                                .disabled(!correctionAvailable)
+                            Text(correctionAvailable
+                                ? "Correct a consistent brightness slope along an edge. Compare both settings when checking faint nebulosity."
+                                : "Gradient correction requires panel background matching.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     Section("Frames") {
                         DisclosureGroup("Light Frames") {
@@ -2206,9 +2227,6 @@ struct ImageStackWorkflowView: View {
 
                     DisclosureGroup("Registration and Canvas Limits", isExpanded: $showsAdvancedOptions) {
                         if options.canvasMode == .expanded {
-                            Toggle("Match panel backgrounds in overlaps", isOn: $options.matchesMosaicBackgrounds)
-                                .disabled(!options.supportsMosaicBackgroundMatching)
-                                .help("Use Global or Local background normalization and final transient removal.")
                             Toggle("Learn sensor defects from dithered lights", isOn: $options.learnsMosaicDefects)
                                 .disabled(usesPrestackedPanels || calibrationSource == .automatic || calibration.dark != nil)
                             Toggle("Automatic Canvas Memory Limit", isOn: Binding(
@@ -2725,6 +2743,8 @@ struct ImageStackWorkflowView: View {
         var snapshot = options
         snapshot.useGPU = StackingPreferences.usesGPU()
         snapshot.gpuBudgetMiB = StackingPreferences.gpuBudgetMiB()
+        snapshot.matchesMosaicBackgrounds = matchesMosaicBackgrounds && options.supportsMosaicBackgroundMatching
+        snapshot.correctsMosaicGradient = correctsMosaicGradient && snapshot.matchesMosaicBackgrounds
         return snapshot
     }
 

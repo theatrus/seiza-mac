@@ -2188,6 +2188,9 @@ final class MosaicStackingBoundaryTests: XCTestCase {
         let original = try Data(contentsOf: first)
         var options = ImageStackOptions()
         XCTAssertFalse(String(decoding: try options.jsonData, as: UTF8.self).contains("matchMosaicBackgrounds"))
+        XCTAssertFalse(String(decoding: try options.jsonData, as: UTF8.self).contains("correctMosaicGradient"))
+        options.correctsMosaicGradient = true
+        XCTAssertNotNil(options.validationMessage)
         options.matchesMosaicBackgrounds = true
         XCTAssertNotNil(options.validationMessage)
         options.canvasMode = .expanded
@@ -2195,6 +2198,7 @@ final class MosaicStackingBoundaryTests: XCTestCase {
         options.maximumCanvasMegasamples = 1
         options.useGPU = false
         XCTAssertTrue(String(decoding: try options.jsonData, as: UTF8.self).contains("\"matchMosaicBackgrounds\":true"))
+        XCTAssertTrue(String(decoding: try options.jsonData, as: UTF8.self).contains("\"correctMosaicGradient\":true"))
         let output = root.appendingPathComponent("matched.fits")
         let result = try ImageStackEngine.stack(
             request: ImageStackRequest(inputs: [first, second], output: output, options: options, calibration: .init()),
