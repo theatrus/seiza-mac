@@ -8,7 +8,7 @@ objects in it. Turn a finished image into a camera tour with depth, motion, and
 titles. Image processing and video encoding run locally; optional online
 stellar-distance lookup sends sky coordinates to astronomical catalogues.
 
-[**Download Seiza Desktop for Mac 0.10.6**](https://github.com/theatrus/seiza-mac/releases/download/v0.10.6/Seiza-0.10.6-universal.dmg) · [Release notes and other downloads](https://github.com/theatrus/seiza-mac/releases/latest)
+[**Download Seiza Desktop for Mac 0.10.7**](https://github.com/theatrus/seiza-mac/releases/download/v0.10.7/Seiza-0.10.7-universal.dmg) · [Release notes and other downloads](https://github.com/theatrus/seiza-mac/releases/latest)
 
 [Seiza Desktop website](https://seiza.fyi/#downloads) · [Core, CLI, and libraries](https://github.com/theatrus/seiza) ·
 [Seiza Desktop for Windows](https://github.com/theatrus/seiza-win) ·
@@ -32,6 +32,12 @@ If calibration is incomplete, the default stops and explains what needs attentio
 Plate solving and sky-panel analysis are optional, including for mosaics.
 
 ![The Stack tab shows selected lights, automatic calibration and the Stack action](docs/images/stacking-calibration/direct-stack.jpg)
+
+## New in 0.10.7
+
+Seiza 0.72.3 preserves the input frame dimensions in saved expanded mosaics.
+Reopening a stack made with this version keeps the same panel grouping for
+background matching. See the [0.10.7 release notes](docs/releases/v0.10.7.md).
 
 ## New in 0.10.6
 
@@ -474,7 +480,7 @@ and refits the whole frame as its window changes size.
 
 ## Download
 
-[**Download Seiza Desktop for Mac 0.10.6**](https://github.com/theatrus/seiza-mac/releases/download/v0.10.6/Seiza-0.10.6-universal.dmg), open it, and drag `Seiza.app` to Applications.
+[**Download Seiza Desktop for Mac 0.10.7**](https://github.com/theatrus/seiza-mac/releases/download/v0.10.7/Seiza-0.10.7-universal.dmg), open it, and drag `Seiza.app` to Applications.
 
 Or install with [Homebrew](https://brew.sh) from the
 [theatrus/homebrew-seiza tap](https://github.com/theatrus/homebrew-seiza):
@@ -548,8 +554,8 @@ DerivedData/Build/Products/Debug/Seiza.app
 
 Open `Seiza.xcodeproj` to run and sign it with a local development team.
 
-This branch targets `seiza-cabi`/`seiza` 0.72.0,
-`seiza-parallax` 0.43.0, `seiza-stacking` 0.80.0, `seiza-compose` 0.16.0 and
+This branch targets `seiza-cabi`/`seiza` 0.72.3,
+`seiza-parallax` 0.43.0, `seiza-stacking` 0.82.0, `seiza-compose` 0.18.0 and
 `seiza-download` 0.16.0.
 The shared file coordinator introduced by [Seiza #406](https://github.com/theatrus/seiza/pull/406)
 is upstream. Swift calls its C ABI directly; the Mac calibration coordinator has
