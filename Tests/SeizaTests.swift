@@ -2200,11 +2200,12 @@ final class RenderBoundaryTests: XCTestCase {
     }
 
     func testLightReviewPreservesOrderAndIsolatesUnreadableFrames() throws {
-        var values = [Int16](repeating: 600, count: 160 * 160)
+        // writeSyntheticFITS adds BZERO 32768. Match the Windows fixture at 600 and 580 ADU.
+        var values = [Int16](repeating: Int16.min + 600, count: 160 * 160)
         for y in 0..<160 {
             for x in 0..<160 {
                 let dx = x - 80, dy = y - 80
-                if dx * dx + dy * dy < 1600 { values[y * 160 + x] = 580 }
+                if dx * dx + dy * dy < 1600 { values[y * 160 + x] = Int16.min + 580 }
             }
         }
         let url = try writeSyntheticFITS(width: 160, height: 160, values: values)
