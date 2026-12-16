@@ -38,7 +38,6 @@
 		A0000000000000000000001A /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = J00000000000000000000001 /* Sparkle */; };
 		A0000000000000000000001B /* UpdateController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0000000000000000000001F /* UpdateController.swift */; };
 		A0000000000000000000001C /* ImageStacker.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000020 /* ImageStacker.swift */; };
-		A0000000000000000000001C /* LightQuality.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1DAB69904B843ECB9561601 /* LightQuality.swift */; };
 		B1DAB69904B843ECB9561601 /* LightQuality.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1DAB69904B843ECB9561601 /* LightQuality.swift */; };
 		A00000000000000000000060 /* SkyPanelGrouping.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000060 /* SkyPanelGrouping.swift */; };
 		A0000000000000000000001D /* ThumbnailProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000021 /* ThumbnailProvider.swift */; };
@@ -163,6 +162,7 @@
 		B0000000000000000000001E /* FITSStretchControlsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FITSStretchControlsView.swift; sourceTree = "<group>"; };
 		B0000000000000000000001F /* UpdateController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateController.swift; sourceTree = "<group>"; };
 		B00000000000000000000020 /* ImageStacker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageStacker.swift; sourceTree = "<group>"; };
+		C1DAB69904B843ECB9561601 /* LightQuality.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LightQuality.swift; sourceTree = "<group>"; };
 		B00000000000000000000060 /* SkyPanelGrouping.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkyPanelGrouping.swift; sourceTree = "<group>"; };
 		B00000000000000000000021 /* ThumbnailProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThumbnailProvider.swift; sourceTree = "<group>"; };
 		B00000000000000000000022 /* Thumbnail Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = Thumbnail/Info.plist; sourceTree = SOURCE_ROOT; };
