@@ -2199,6 +2199,31 @@ final class RenderBoundaryTests: XCTestCase {
         XCTAssertNotEqual(outputs[0], outputs[1], "The two native models produce distinct display pixels")
     }
 
+    func testLightReviewPreservesOrderAndIsolatesUnreadableFrames() throws {
+        var values = [Int16](repeating: 600, count: 160 * 160)
+        for y in 0..<160 {
+            for x in 0..<160 {
+                let dx = x - 80, dy = y - 80
+                if dx * dx + dy * dy < 1600 { values[y * 160 + x] = 580 }
+            }
+        }
+        let url = try writeSyntheticFITS(width: 160, height: 160, values: values)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let paths = [url, url.appendingPathExtension("missing"), url]
+        var progress: [Int] = []
+        let rows = try LightQualityService.review(paths, fallback: "Ha", panels: nil) { progress.append($0) }
+        XCTAssertEqual(progress, [1, 2, 3])
+        XCTAssertEqual(rows.map(\.url), paths)
+        let first = try XCTUnwrap(rows.first)
+        XCTAssertTrue(first.flagged)
+        XCTAssertTrue(first.assessment.flags.contains("dark_center"))
+        XCTAssertEqual(first.metrics?.centerDrop, 20)
+        XCTAssertEqual(first.assessment.peers, 1)
+        XCTAssertTrue(rows[1].unscored)
+        XCTAssertNil(rows[1].metrics)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
     private func writeSyntheticFITS(
         width: Int,
         height: Int,
@@ -3246,6 +3271,29 @@ final class MosaicPanelGroupingTests: XCTestCase {
             wcs: WCSResult(crval: [ra, dec], crpix: [499.5, 399.5],
                 cd: [[-scale * cos(r), scale * sin(r)], [-scale * sin(r), -scale * cos(r)]], sip: nil),
             width: 1000, height: 800)
+    }
+
+    func testLightReviewUsesFreshPanelsAndFilterFallback() throws {
+        let frames = (0..<3).map { _ in frame(UUID().uuidString + ".fits") }
+        defer { for f in frames { try? FileManager.default.removeItem(at: f.url) } }
+        var stamps: [URL: SkySourceStamp] = [:]
+        for f in frames {
+            try Data([1]).write(to: f.url)
+            stamps[f.url] = try .capture(f.url)
+        }
+        let overlap = [[1.0,0.95,0.2], [0.95,1,0.2], [0.2,0.2,1]]
+        let analysis = SkyPanelAnalysis(fields: try SkyPanelGrouping.group(frames, overlaps: overlap),
+            failures: [], sources: stamps, solved: frames, overlaps: overlap)
+        let lookup = LightQualityService.panelLookup(analysis)
+        let first = try XCTUnwrap(lookup(frames[0].url))
+        XCTAssertEqual(lookup(frames[1].url), first)
+        XCTAssertNotEqual(lookup(frames[2].url), first)
+        try Data([1,2]).write(to: frames[0].url)
+        XCTAssertNil(lookup(frames[0].url))
+        XCTAssertNil(LightQualityService.panelLookup(nil)(frames[1].url))
+        XCTAssertEqual(LightQualityService.filter(for: frame("light_Ha.fit").url, fallback: "OIII"), "Ha")
+        XCTAssertEqual(LightQualityService.filter(for: frame("light.fit").url, fallback: " o3 "), "OIII")
+        XCTAssertNil(LightQualityService.filter(for: frame("light.fit").url, fallback: " "))
     }
 
     func testUnconfirmedSolutionsAreExcluded() throws {
