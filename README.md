@@ -10,9 +10,22 @@ stellar-distance lookup sends sky coordinates to astronomical catalogues.
 
 [**Download Seiza Desktop for Mac 0.11.1**](https://github.com/theatrus/seiza-mac/releases/download/v0.11.1/Seiza-0.11.1-universal.dmg) · [Release notes and other downloads](https://github.com/theatrus/seiza-mac/releases/latest)
 
-[Seiza Desktop website](https://seiza.fyi/#downloads) · [Core, CLI, and libraries](https://github.com/theatrus/seiza) ·
+[Seiza Desktop website](https://seiza.fyi/#desktop-downloads) · [Desktop release notes](https://seiza.fyi/releases) · [Core, CLI, and libraries](https://github.com/theatrus/seiza) ·
 [Seiza Desktop for Windows](https://github.com/theatrus/seiza-win) ·
 [FITS and XISF for Photoshop](https://github.com/theatrus/xisf-photoshop)
+
+Requires macOS 15 or newer on Apple silicon or Intel. The AI models run on Apple silicon. See [Homebrew installation](#download).
+
+## Features
+
+- **[Image viewing and folder review](#image-viewing-and-folder-review)** — Browse FITS, XISF, and common raster images with cached thumbnails, live stretches, headers, and image statistics.
+- **[Frame analysis](#star-and-tilt-measurement)** — Measure star quality and sensor tilt. Run an HTML analysis report on an open collection to compare frames, noise, and integration depth.
+- **[Plate solving and sky overlays](#plate-solving-and-sky-overlays)** — Solve locally, draw WCS grids and catalog labels, and export WCS. Choose a Gaia DR4 solver catalog and download offline parallax distances in Settings.
+- **[Calibrated stacking and mosaics](#directory-and-live-stacking)** — Build or reuse calibration masters, stack a folder or watch it live, and combine expanded mosaics. Match backgrounds across overlapping panels and optionally correct broad edge gradients.
+- **[Linear image processing](#ai-models)** — Reduce fine grain and broad mottling, sharpen stars and detail with separate controls, and split a starless image, stars, diffraction spikes, and galaxies into aligned FITS files.
+- **[Color Tools](#color-tools)** — Compose HOO or SHO color, review continuum fits, and extract or restore RGB stars.
+- **[Parallax videos and tours](#parallax-videos-and-tours)** — Build an editable camera tour from aligned starless and stars images. Use offline distances and export H.264 or HEVC video with a supported encoder.
+- **[Image export and Finder integration](#image-export-and-finder-integration)** — Export full-size images and overlays. View FITS and XISF thumbnails and previews in Finder.
 
 ## Stack a night of captures
 
@@ -41,13 +54,8 @@ expanded mosaics. See the [0.11.1 release notes](docs/releases/v0.11.1.md).
 
 ## New in 0.11.0
 
-Open a linear FITS or XISF image and choose **Processing → AI Sharpen and Star Removal**.
-**Star Removal** splits the full image into four aligned linear FITS layers:
-starless, stars, diffraction spikes, and galaxies. Preview each layer and save the
-set to one folder. Adjust how much halo and galaxy signal stays in the starless
-layer. **Sharpen** measures the star profiles in the full image and can export a
-sharpened linear FITS. The models download on first use and run locally.
-See the [0.11.0 release notes](docs/releases/v0.11.0.md).
+Added full-image sharpening and star removal with aligned FITS layers. See the
+[AI model workflows](#ai-models) and [0.11.0 release notes](docs/releases/v0.11.0.md).
 
 ## New in 0.10.7
 
@@ -90,17 +98,35 @@ and its Quick Look and thumbnail extensions stay sandboxed. On first launch it
 brings your settings, calibration masters, live stacks, catalogs and AI models
 out of the old sandbox folder.
 
-## AI noise reduction and saved processing in 0.10.0
+## AI Models
 
-Open a linear FITS or XISF image, choose **Processing**, and turn on **AI Noise Reduction**. Seiza downloads the recommended noise model on first use and runs it locally on Apple silicon. The app includes ONNX Runtime. Intel Macs retain the viewer, stacker, and other processing tools.
+Open a linear FITS or XISF stack and choose **Processing**. Seiza downloads the
+recommended models on first use. Installed models process images locally.
+
+### Sharpen and Star Removal
+
+Open **Processing → AI Sharpen and Star Removal**. Use **Sharpen** to adjust
+target star and detail widths from measured star profiles, preview the result, and
+save a separate linear FITS. Use **Star Removal → Split Layers** to preview and
+save a starless image, stars, diffraction spikes, and galaxies together as four
+aligned linear FITS files.
+
+**Keep halos** and **Keep galaxies** move signal back into the starless image
+as you increase them. The controls start at zero for a full split. With an image
+plate solution, select **Gaia DR4 Solver G≤20** in catalog settings for more
+faint stars and use the installed object catalog for galaxy separation.
+
+See the [model guide](https://seiza.fyi/models) for before-and-after examples.
+
+### AI noise reduction
+
+Turn on **AI Noise Reduction** in **Processing**. The app includes ONNX Runtime. Intel Macs retain the viewer, stacker, and other processing tools.
 
 - Drag a rectangle in the preview or choose **Full Image**. Adjust grain, mottle, and noise scale. Changing the strengths reuses cached inference. The outline affects only the editor.
 - **Save Changes** applies the recipe to the whole image. Image export and parallax use the same processing. **Save Linear AI FITS…** exports denoised linear samples before gradient correction, deconvolution, or stretching.
 - **Model and device** provides model downloads, updates, local bundle import, device, precision, and tile size. The runtime and models process images on your Mac.
 - Only **Save Changes** writes a recipe beside the source, for example `M31.xisf.seiza.json`. Opening, previewing, cancelling, pasting, undoing, redoing, and exporting leave the saved recipe untouched. Choose **Save Changes** again to remember subsequent edits.
 - Keep the recipe with the image when moving or renaming it. Reopening restores AI, gradient correction, deconvolution, ordered stretches, and color handling. If the recipe cannot be applied, Seiza opens with default processing and leaves the saved file intact.
-
-Uses the same Seiza 0.56.0 restoration core and versioned recipe format as Seiza for Windows 0.10.1.
 
 ## Stacking workflows from 0.9.2
 
@@ -147,18 +173,6 @@ calibration workflow.
 ![Review calibration grades and per-light matches before stacking](docs/images/stacking-calibration/review.png)
 
 ![Inspect a flat from the image sidebar](docs/images/stacking-calibration/flat-inspector.png)
-
-## Features
-
-- **[Parallax videos and tours](#parallax-videos-and-tours)** — Turn an astrophoto into a fly-in or editable camera tour, then export H.264 or HEVC video.
-- **[Image viewing and folder review](#image-viewing-and-folder-review)** — Open FITS, XISF, and raster images; browse a whole night with cached thumbnails and fast previews.
-- **[Stretch and image processing](#stretch-and-image-processing)** — Build live stretch recipes, correct backgrounds, and apply light deconvolution.
-- **[Color Tools](#color-tools)** — Compose HOO/SHO palettes, review continuum fits, and extract or restore RGB stars with preview-first FITS/XISF saving.
-- **[Directory and live stacking](#directory-and-live-stacking)** — Align and combine selected frames or watch a capture folder, with calibration, rejection, and resumable sessions.
-- **[Plate solving and sky overlays](#plate-solving-and-sky-overlays)** — Solve locally, identify stars and deep-sky objects, and export WCS solutions.
-- **[Star and tilt measurement](#star-and-tilt-measurement)** — Measure stellar quality, sensor tilt, and field curvature directly from a linear image.
-- **[Catalogs and distance data](#catalogs-and-distance-data)** — Download and verify solver catalogs and offline parallax distances from Settings.
-- **[Image export and Finder integration](#image-export-and-finder-integration)** — Save full-size images with overlays and preview FITS/XISF files in Finder.
 
 ## Color Tools
 

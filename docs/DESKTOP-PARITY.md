@@ -1,4 +1,16 @@
-# Windows parity follow-up, October 18, 2026
+# Seiza Desktop parity
+
+[macOS 0.11.1](https://github.com/theatrus/seiza-mac/releases/tag/v0.11.1)
+and [Windows 0.11.1](https://github.com/theatrus/seiza-win/releases/tag/v0.11.1)
+ship Seiza Core and C ABI 0.72.5. Both offer HTML Analysis Reports, expanded
+mosaic background matching and broad edge-gradient correction, Gaia DR4 solver
+sets through G≤20, and local Denoise, Sharpen, and Star Removal. The Mac AI tools
+run on Apple silicon. The universal app also supports Intel for viewing,
+stacking, and other processing.
+
+For the shared changelog, see the [desktop release notes](https://seiza.fyi/releases).
+
+## Historical Windows parity follow-up, October 18, 2026
 
 Reference: [Windows #66](https://github.com/theatrus/seiza-win/pull/66),
 reviewed at `b3d57c249b823a010f93e99905cfdf462c1824ba`. It is an open Windows
