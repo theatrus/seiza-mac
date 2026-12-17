@@ -17,3 +17,6 @@ current operation before stopping. Rust drops temporary samples on return.
 The Mac adapter provides the host callback ABI in
 `Rust/seiza-mac-core/src/analysis.rs`. Remove this local override when upstream
 offers an equivalent progress and cancellation API.
+
+Only the project report adapter depends on this local crate. Frame review
+uses the published seiza-analysis 0.32.0 through seiza-cabi 0.72.8.

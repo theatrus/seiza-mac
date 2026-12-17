@@ -1343,8 +1343,8 @@ char *seiza_gaia_dr4_catalog_cone_json(const char *catalog_path,
                                        char **error_out);
 
 /*
- Query local DR4 science and optionally fetch verified regional XP packs for the
- returned stars. A cell with no published pack still returns its science rows.
+ Query local DR4 science and optionally fill missing XP from the local cache,
+ Seiza's published packs, and then ESA. Sources without XP keep their science rows.
  With fetching enabled this synchronous call should run off the UI thread.
 
  # Safety
@@ -1359,7 +1359,7 @@ char *seiza_gaia_dr4_catalog_cone_with_xp_json(const char *catalog_path,
                                                char **error_out);
 
 /*
- Read Gaia DR4 mean XP spectra from the local cache or ESA archive by source ID.
+ Read mean XP by Gaia DR4 source ID from local data, Seiza packs, or ESA.
  Pass a JSON array of integer source IDs. The owned result contains
  `wavelengthsNm` and `spectra`, keyed by source ID. Sources without XP are
  omitted. Free the result or error with [`seiza_string_free`]. Run this
@@ -4937,6 +4937,25 @@ bool seiza_live_stacker_set_light_rotation(SeizaLiveStacker *stacker,
 bool seiza_live_stacker_light_rotation(const SeizaLiveStacker *stacker,
                                        uint32_t *basis_out,
                                        double *degrees_out);
+
+/*
+ Measure one raw light. Options include group, panel, filter, exposureS and
+ normalizedFullScale (camera ADU at 1.0 for a normalized light's clipping limit).
+ Free the returned JSON string with seiza_string_free.
+
+ # Safety
+ request_json must be NUL-terminated UTF-8. error_out must be null or writable.
+ */
+char *seiza_measure_light_quality_json(const char *request_json, char **error_out);
+
+/*
+ Classify an array of complete light measurements, returning advisory flags in input order.
+ Free the returned JSON string with seiza_string_free.
+
+ # Safety
+ request_json must be NUL-terminated UTF-8. error_out must be null or writable.
+ */
+char *seiza_classify_light_quality_json(const char *request_json, char **error_out);
 
 /*
  Analyze mono, raw Bayer or RGB FITS/XISF inputs without stacking. Request: inputs (paths,

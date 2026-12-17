@@ -1738,6 +1738,8 @@ struct ImageStackWorkflowView: View {
     @StateObject private var coordinator = ImageStackCoordinator()
     @StateObject private var libraryModel = CalibrationLibraryModel()
     @State private var selectedURLs: Set<URL>
+    @State private var reviewFilter = ""
+    @State private var reviewingQuality = false
     @State private var referenceURLs: [String: URL] = [:]
     @State private var automaticReferenceGroups: Set<String> = []
     @State private var referenceImage: URL?
@@ -1791,6 +1793,12 @@ struct ImageStackWorkflowView: View {
         .frame(minWidth: 780, idealWidth: 920, minHeight: 600, idealHeight: 760)
         .interactiveDismissDisabled(coordinator.isRunning || isPreparingCalibration)
         .task { await importFrames() }
+        .sheet(isPresented: $reviewingQuality) {
+            LightQualitySheet(urls: selectedFrames, fallback: reviewFilter,
+                              panels: groupsPanelsAutomatically ? panelAnalysis : nil) { exclusions in
+                selectedURLs.subtract(exclusions)
+            }
+        }
         .sheet(isPresented: warningSheetBinding) {
             CalibrationWarningsSheet(
                 warnings: pendingWarnings ?? [],
@@ -2000,6 +2008,9 @@ struct ImageStackWorkflowView: View {
                                 }
                             }
 
+                            TextField("Review filter for untagged lights", text: $reviewFilter, prompt: Text("Optional"))
+                            Button("Review frame quality") { reviewingQuality = true }
+                                .disabled(selectedURLs.isEmpty)
                             if !groupsPanelsAutomatically || panelAnalysis == nil {
                                 List(lightURLs, id: \.self) { url in
                                     Toggle(isOn: selectedBinding(for: url)) {
