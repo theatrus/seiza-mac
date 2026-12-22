@@ -125,6 +125,24 @@ boundaries, subtracts a local linear gradient, and reports the median absolute
 step. Sky structure, noise, and rejection can affect this estimate. Seams at
 constant depth are outside its sampling.
 
+When a panel starts with fewer than 30 matched star pairs, Seiza can retry
+the shared lens fit once with another exposure of that pointing. The anchor
+stays fixed. The replacement must have more detected stars and pass the
+same fit checks. The planning notes name both exposures. If the fit still
+fails, Seiza keeps the original plan without the shared correction.
+
+Expand **Lens fit by sensor region** under **Details** when Core
+supplies regional statistics. The nine cells follow detector storage order.
+In each cell, a panel start needs 12 or more retained star pairs to qualify.
+The app shows how many panel starts qualify, the highest RMS among them in
+native anchor pixels, and the pair count for that measurement. A highlighted
+cell reached 1 pixel RMS. This is a visual cue and does not reject a frame.
+
+**No data** means no panel qualified in that cell. This often happens near
+the center when only the edges overlap. The grid describes the fitted stars,
+so it cannot establish alignment in unmeasured areas or identify missing
+sky coverage. Older Core builds and reopened contexts omit the grid.
+
 ## Use GPU for stacking
 
 **Seiza Desktop → Settings → Stacking performance → Use GPU for stacking** persists

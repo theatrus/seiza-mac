@@ -70,6 +70,9 @@ struct MosaicCoverageView: View {
                         Text("Seam estimate unavailable.")
                     }
                     if let canvasNote { Text(canvasNote) }
+                    if let cells = diagnostics.sensorRegions, cells.count == 9 {
+                        DisclosureGroup("Lens fit by sensor region") { sensorGrid(cells) }
+                    }
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -78,6 +81,38 @@ struct MosaicCoverageView: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func sensorGrid(_ cells: [MosaicResidualCell?]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Grid(horizontalSpacing: 6, verticalSpacing: 6) {
+                ForEach(0..<3, id: \.self) { row in
+                    GridRow {
+                        ForEach(0..<3, id: \.self) { column in
+                            sensorCell(cells[row * 3 + column])
+                        }
+                    }
+                }
+            }
+            Text("Sensor rows run from top to bottom in storage order. Each cell shows the highest RMS and its pair count among qualifying panels. A panel needs 12 matched pairs in that cell. No data means none qualified.")
+        }
+        .padding(.top, 6)
+    }
+
+    private func sensorCell(_ cell: MosaicResidualCell?) -> some View {
+        VStack(spacing: 2) {
+            if let cell {
+                Text(String(format: "%.2f px", cell.rmsPixels)).font(.headline).monospacedDigit()
+                Text("\(cell.pairs) pairs")
+                Text("\(cell.panels) panel\(cell.panels == 1 ? "" : "s")")
+            } else {
+                Text("No data")
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 52)
+        .background((cell?.rmsPixels ?? 0) >= 1 ? Color.orange.opacity(0.25) : Color.secondary.opacity(0.1),
+                    in: RoundedRectangle(cornerRadius: 4))
+        .accessibilityElement(children: .combine)
     }
 
     private func percent(_ value: Double) -> String {

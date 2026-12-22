@@ -2061,7 +2061,11 @@ SeizaLiveStacker *seiza_live_stacker_open_fits_on_canvas(const SeizaLiveStacker 
  overlap, through the lens and fitted without it (null for a reopened
  context); and `focalLengthPixels`, by which panels were placed on the
  anchor's tangent plane, when the anchor's headers gave one (null
- otherwise). Free the string with [`seiza_string_free`].
+ otherwise). `sensorRegions` is a row-major 3 by 3 sensor grid, null on
+ resume. Each cell gives the number of panel starts with at least 12
+ inlier pairs (`panels`), the worst local `rmsPixels` in native anchor
+ pixels and its `pairs` count. Unsupported cells are null.
+ Free the string with [`seiza_string_free`].
 
  # Safety
  `stacker` must be a live `SeizaLiveStacker` pointer, with this read
@@ -4629,10 +4633,14 @@ char *seiza_calibration_screen_bias_json(const char *request_json, char **error_
  `request_json` holds `measurements`, each as
  [`seiza_calibration_measure_dark_json`] returned it, and optional limits
  `levelExcess`, `noise`, `hotPixels` and `banding`, each `{"suspect":
- ..., "poor": ...}` (higher is worse). With two or more frames each
- frame's level is compared with the quietest frame's, since light can only
- add to a dark; with three or more, noise and hot pixels are compared with
- the median of the frames whose level passed. The response is shaped as
+ ..., "poor": ...}` (higher is worse), with `minLevelRise` (5 by default)
+ and `minAddedNoise` (1 by default), in the camera's sample steps. With
+ two or more frames each frame's level is compared with the quietest
+ frame's, in units of that frame's pixel spread, since light can only add
+ to a dark; a rise of fewer than `minLevelRise` steps is never flagged.
+ With three or more, noise and hot pixels are compared with the median of
+ the frames whose level passed, and noise only when it adds at least
+ `minAddedNoise` steps in quadrature. The response is shaped as
  [`seiza_calibration_screen_bias_json`]'s, with the codes `level_excess`,
  `noise`, `hot_pixels`, `row_banding` and `column_banding`. Free it with
  [`seiza_string_free`].
@@ -4940,7 +4948,9 @@ bool seiza_live_stacker_light_rotation(const SeizaLiveStacker *stacker,
 
 /*
  Measure one raw light. Options include group, panel, filter, exposureS and
- normalizedFullScale (camera ADU at 1.0 for a normalized light's clipping limit).
+ normalizedFullScale (camera ADU at 1.0 for a normalized light's clipping limit),
+ and backgroundCalibration (bias and flat paths, optional fixedCamera).
+ The latter adds a calibrated grid for solved mono exposures.
  Free the returned JSON string with seiza_string_free.
 
  # Safety

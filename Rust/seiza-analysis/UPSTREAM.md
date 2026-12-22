@@ -19,4 +19,4 @@ The Mac adapter provides the host callback ABI in
 offers an equivalent progress and cancellation API.
 
 Only the project report adapter depends on this local crate. Frame review
-uses the published seiza-analysis 0.32.0 through seiza-cabi 0.72.8.
+uses the published seiza-analysis 0.35.0 through seiza-cabi 0.73.1.

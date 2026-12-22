@@ -131,6 +131,33 @@ struct MosaicCoverage: Sendable {
     }
 }
 
+/// Lens fit statistics for one cell of the 3 × 3 sensor grid.
+struct MosaicResidualCell: Equatable, Sendable {
+    let rmsPixels: Double
+    let panels: Int
+    let pairs: Int
+
+    /// An older core or a resumed canvas has no grid. A nil cell only means
+    /// this part of the sensor lacks enough matched pairs.
+    static func readGrid(_ lens: Any) -> [MosaicResidualCell?]? {
+        guard let lens = lens as? [String: Any],
+              let cells = lens["sensorRegions"] as? [Any], cells.count == 9 else { return nil }
+        var grid: [MosaicResidualCell?] = []
+        for value in cells {
+            if value is NSNull {
+                grid.append(nil)
+                continue
+            }
+            guard let cell = value as? [String: Any],
+                  let rms = cell["rmsPixels"] as? Double, rms.isFinite, rms >= 0,
+                  let panels = cell["panels"] as? Int, panels > 0,
+                  let pairs = cell["pairs"] as? Int, pairs > 0 else { return nil }
+            grid.append(MosaicResidualCell(rmsPixels: rms, panels: panels, pairs: pairs))
+        }
+        return grid
+    }
+}
+
 struct MosaicStackDiagnostics: Sendable {
     struct Fit: Sendable {
         let source: String?
@@ -140,9 +167,12 @@ struct MosaicStackDiagnostics: Sendable {
     let coverage: MosaicCoverage?
     let medianRms: Double?
     let worstFit: Fit?
+    let sensorRegions: [MosaicResidualCell?]?
 
-    init(coverage: MosaicCoverage?, dispositions: [ImageStackDisposition]) {
+    init(coverage: MosaicCoverage?, dispositions: [ImageStackDisposition],
+         sensorRegions: [MosaicResidualCell?]? = nil) {
         self.coverage = coverage
+        self.sensorRegions = sensorRegions
         // The anchor has no independent registration fit.
         let fits = dispositions.dropFirst().compactMap { disposition -> Fit? in
             guard disposition.accepted, let diagnostics = disposition.diagnostics,
