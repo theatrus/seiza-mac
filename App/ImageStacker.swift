@@ -606,7 +606,7 @@ enum StackNativeOpener {
         paths: [String], optionsJSON: String, calibration: ImageStackCalibration,
         maximumMegasamples manualLimit: Int?, cancellation: ImageStackCancellation,
         libraryPlan: LibraryPreparedPlan? = nil
-    ) throws -> (handle: OpaquePointer, note: String) {
+    ) throws -> (handle: OpaquePointer, note: String, sensorRegions: [MosaicResidualCell?]?) {
         guard paths.count >= 2 else {
             throw ImageStackError.invalidRequest("Choose at least two mosaic lights.")
         }
@@ -675,7 +675,7 @@ enum StackNativeOpener {
                 note += String(format: " Lens correction: %.2f sensor pixels maximum shift.", shift)
             }
             if !notes.isEmpty { note += " " + notes.joined(separator: " ") }
-            return (handle, note)
+            return (handle, note, MosaicResidualCell.readGrid(lens))
         } catch {
             seiza_live_stacker_free(handle)
             throw error
@@ -1130,6 +1130,7 @@ enum ImageStackEngine {
                 : "Aligning channel reference to shared image (up to \(candidates.count) candidates)…",
             completedFrames: 0, totalFrames: request.inputs.count, acceptedFrames: 0, rejectedFrames: 0))
         var canvasNote: String?
+        var sensorRegions: [MosaicResidualCell?]?
         let opened: (handle: OpaquePointer, selection: StackChannelReferenceSelection?)
         if expanded {
             let anchor = candidates[0]
@@ -1152,6 +1153,7 @@ enum ImageStackEngine {
                 calibration: request.calibration, maximumMegasamples: request.options.maximumCanvasMegasamples,
                 cancellation: cancellation, libraryPlan: request.libraryPlan)
             opened = (plan.handle, nil)
+            sensorRegions = plan.sensorRegions
             canvasNote = [plan.note, "Mosaic reference: \(anchor.lastPathComponent).", defectNote]
                 .compactMap { $0 }.joined(separator: " ")
         } else if let plan = request.libraryPlan {
@@ -1405,7 +1407,8 @@ enum ImageStackEngine {
                 mosaicScratch == nil ? $0 : $0 + " Final integration ran with overlap matching enabled."
             },
             matchedMosaicBackgrounds: mosaicScratch != nil,
-            mosaicDiagnostics: expanded ? MosaicStackDiagnostics(coverage: coverage, dispositions: dispositions) : nil
+            mosaicDiagnostics: expanded ? MosaicStackDiagnostics(coverage: coverage, dispositions: dispositions,
+                                                                  sensorRegions: sensorRegions) : nil
         )
     }
 

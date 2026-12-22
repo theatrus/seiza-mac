@@ -2134,6 +2134,20 @@ final class LiveStackFilterSessionTests: XCTestCase {
 }
 
 final class MosaicStackingBoundaryTests: XCTestCase {
+    func testLensGridRetainsMissingCellsAndSupportsOlderCores() throws {
+        func grid(_ json: String) throws -> [MosaicResidualCell?]? {
+            MosaicResidualCell.readGrid(try JSONSerialization.jsonObject(with: Data(json.utf8), options: [.fragmentsAllowed]))
+        }
+        XCTAssertNil(try grid("null"))
+        XCTAssertNil(try grid("{}"))
+        XCTAssertNil(try grid(#"{"sensorRegions":[null]}"#))
+        let cells = try XCTUnwrap(grid(
+            #"{"sensorRegions":[null,null,null,null,null,{"panels":3,"pairs":65,"rmsPixels":0.45},null,null,null]}"#))
+        XCTAssertEqual(cells.count, 9)
+        XCTAssertNil(cells[4])
+        XCTAssertEqual(cells[5], MosaicResidualCell(rmsPixels: 0.45, panels: 3, pairs: 65))
+    }
+
     func testCoverageCountsMinimumChannelDepthAndUsesCoveredPixelsForOverlap() throws {
         let counts: [UInt32] = [0, 1, 1, 1, 1, 1, 3, 2, 2, 3, 4, 3, 4, 4, 4, 12, 12, 12]
         let image = [Float](repeating: 0, count: counts.count)
