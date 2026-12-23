@@ -620,6 +620,12 @@ typedef struct {
 typedef void (*SeizaRcAstroProgressCallback)(float, void*);
 
 /*
+ How many lights are read so far, how many there are, and the caller's
+ context. Called on the thread that made the call.
+ */
+typedef void (*SeizaScreenLightsProgressCallback)(size_t completed, size_t total, void *context);
+
+/*
  Synchronous phase progress, called on the coordinating thread. `phase` is
  borrowed UTF-8 for this callback only; total zero denotes discovery. Callback
  and context are never retained. Do not unwind or reenter the same cache.
@@ -4968,6 +4974,35 @@ char *seiza_measure_light_quality_json(const char *request_json, char **error_ou
 char *seiza_classify_light_quality_json(const char *request_json, char **error_out);
 
 /*
+ Screen raw lights for foreground shadows, lost stars, cloud and bright
+ streaks before a stack picks its reference. Advice only: no file changes.
+
+ Request: `paths`. Lights are compared within their folder and filter, so
+ give a folder's lights in one call, and again when some are added.
+
+ Returns an array in the order of `paths`: `problem` (why a light could not
+ be measured, or null), `shadowContrast` (the strongest local fall in sky
+ level, as a fraction, or null), `finding` and `cleared`. `finding` is null
+ or has a `flag`: `obstruction` with `shadow` (`dark_patch`, `extended`,
+ `branch`, `moving`, `broad`, `edge`, `curved` or `registered`), `streak`,
+ `stars` with `candidates` and `typical`, or `haze` with `transmission`.
+ `cleared` says why a shadow is no obstruction: `repeated_sky`,
+ `matched_brightness`, `persistent_edge`, `lasting_sky` or null. A light that cannot be
+ read does not fail the call; cancelling does. Run off the UI thread, and
+ free the result or error with seiza_string_free.
+
+ # Safety
+ request_json must be NUL-terminated UTF-8. cancel must be null or a live
+ cancel signal until return. progress may be null; it and context must stay
+ valid until return. error_out must be null or writable.
+ */
+char *seiza_screen_lights_json(const char *request_json,
+                               const SeizaCancelSignal *cancel,
+                               SeizaScreenLightsProgressCallback progress,
+                               void *context,
+                               char **error_out);
+
+/*
  Analyze mono, raw Bayer or RGB FITS/XISF inputs without stacking. Request: inputs (paths,
  directories or text lists), samples (8192..2097152, default 262144), filter
  (optional), maxFrames (optional), metricsOnly (default false). Returns the core report with camelCase
@@ -5453,7 +5488,8 @@ void seiza_fusion_input_free(SeizaFusionInput *input);
 
  `image_out` receives the fused image, `width * height * channels` floats
  of the inputs' size, NaN where no input has data. Returns the report as
- owned JSON: `stars`, `inputs` (each with `gain`, `offset`,
+ owned JSON: `stars` (the fewest any input was measured from, where none
+ are common to all), `inputs` (each with `gain`, `offset`,
  `fwhm`, per channel, `shiftX`, `shiftY`, `alignmentScatter`, `weight`
  per channel, `clipped` and `filled`) and `warnings` (each with `kind`,
  `"undersampled"`, `"misregistered"` or `"few_stars"`, `input`, `value`

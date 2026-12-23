@@ -147,6 +147,12 @@ struct ImageStackOptions: Equatable, Sendable {
     var matchesMosaicBackgrounds = false
     var correctsMosaicGradient = false
 
+    /// Selects the stacking mode. Its default overlap comes with it until the user sets their own.
+    mutating func selectCanvasMode(_ mode: StackCanvasMode, keepingOverlap: Bool) {
+        canvasMode = mode
+        if !keepingOverlap { minimumOverlap = mode == .expanded ? 0.05 : 0.60 }
+    }
+
     var supportsMosaicBackgroundMatching: Bool {
         canvasMode == .expanded && removesTransients
             && (normalization == .global || normalization == .localBackground)
@@ -1669,6 +1675,12 @@ struct FolderPathControl: NSViewRepresentable {
     }
 }
 
+/// Asks an open Stack Images window to switch to Expanded Mosaic.
+@MainActor final class StackMosaicRequest: ObservableObject {
+    @Published private(set) var number = 0
+    func send() { number += 1 }
+}
+
 @MainActor final class ImageStackWindowController: NSObject, NSWindowDelegate {
     private static var windows: [UUID: ImageStackWindowController] = [:]
     static let standaloneID = UUID()
@@ -1685,18 +1697,25 @@ struct FolderPathControl: NSViewRepresentable {
     private var window: NSWindow!
     private var busy = false
     private var accessed: [URL] = []
+    private let mosaicRequest = StackMosaicRequest()
 
-    static func present(id: UUID, urls: [URL], sourceAccessURLs: [URL], onComplete: @escaping (ImageStackBatchResult) -> Void) {
-        if let existing = windows[id] { existing.window.makeKeyAndOrderFront(nil); return }
-        let controller = ImageStackWindowController(id: id, urls: urls, sourceAccessURLs: sourceAccessURLs, onComplete: onComplete)
+    /// An open window keeps its mode, unless a mosaic is asked for while it is idle.
+    static func present(id: UUID, urls: [URL], sourceAccessURLs: [URL], canvasMode: StackCanvasMode = .fixed, onComplete: @escaping (ImageStackBatchResult) -> Void) {
+        if let existing = windows[id] {
+            if canvasMode == .expanded, !existing.busy { existing.mosaicRequest.send() }
+            existing.window.makeKeyAndOrderFront(nil)
+            return
+        }
+        let controller = ImageStackWindowController(id: id, urls: urls, sourceAccessURLs: sourceAccessURLs, canvasMode: canvasMode, onComplete: onComplete)
         windows[id] = controller
         controller.window.makeKeyAndOrderFront(nil)
     }
-    private init(id: UUID, urls: [URL], sourceAccessURLs: [URL], onComplete: @escaping (ImageStackBatchResult) -> Void) {
+    private init(id: UUID, urls: [URL], sourceAccessURLs: [URL], canvasMode: StackCanvasMode, onComplete: @escaping (ImageStackBatchResult) -> Void) {
         self.id = id
         super.init()
         accessed = (sourceAccessURLs + urls).filter { $0.startAccessingSecurityScopedResource() }
         let root = ImageStackWorkflowView(urls: urls, sourceAccessURLs: sourceAccessURLs,
+            canvasMode: canvasMode, mosaicRequest: mosaicRequest,
             onClose: { [weak self] in self?.window.close() },
             onBusyChange: { [weak self] busy in
                 self?.busy = busy
@@ -1722,6 +1741,7 @@ struct FolderPathControl: NSViewRepresentable {
 struct ImageStackWorkflowView: View {
     let urls: [URL]
     let sourceAccessURLs: [URL]
+    @ObservedObject private var mosaicRequest: StackMosaicRequest
     @StateObject private var frameImporter = StackFrameImporter()
     @State private var importedFrames: StackInputSelection?
     @State private var showsImportNotes = false
@@ -1769,12 +1789,16 @@ struct ImageStackWorkflowView: View {
     @State private var pendingJobs: [ImageStackJob]?
     @State private var preparationTask: Task<Void, Never>?
 
-    init(urls: [URL], sourceAccessURLs: [URL] = [], onClose: @escaping () -> Void = {}, onBusyChange: @escaping (Bool) -> Void = { _ in }, onComplete: @escaping (ImageStackBatchResult) -> Void) {
+    init(urls: [URL], sourceAccessURLs: [URL] = [], canvasMode: StackCanvasMode = .fixed, mosaicRequest: StackMosaicRequest, onClose: @escaping () -> Void = {}, onBusyChange: @escaping (Bool) -> Void = { _ in }, onComplete: @escaping (ImageStackBatchResult) -> Void) {
         self.urls = urls
         self.sourceAccessURLs = sourceAccessURLs
         self.onComplete = onComplete
         self.onClose = onClose
         self.onBusyChange = onBusyChange
+        self.mosaicRequest = mosaicRequest
+        var options = ImageStackOptions()
+        options.selectCanvasMode(canvasMode, keepingOverlap: false)
+        _options = State(initialValue: options)
         _selectedURLs = State(initialValue: [])
         _importedFrames = State(initialValue: urls.isEmpty ? StackInputSelection() : nil)
     }
@@ -1796,6 +1820,9 @@ struct ImageStackWorkflowView: View {
         .frame(minWidth: 780, idealWidth: 920, minHeight: 600, idealHeight: 760)
         .interactiveDismissDisabled(coordinator.isRunning || isPreparingCalibration)
         .task { await importFrames() }
+        .onChange(of: mosaicRequest.number) { _, _ in
+            options.selectCanvasMode(.expanded, keepingOverlap: overlapWasEdited)
+        }
         .sheet(isPresented: $reviewingQuality) {
             LightQualitySheet(urls: selectedFrames, fallback: reviewFilter,
                               panels: groupsPanelsAutomatically ? panelAnalysis : nil) { exclusions in
@@ -1974,7 +2001,7 @@ struct ImageStackWorkflowView: View {
                         }
                         .pickerStyle(.segmented)
                         .onChange(of: options.canvasMode) { _, mode in
-                            if !overlapWasEdited { options.minimumOverlap = mode == .expanded ? 0.05 : 0.60 }
+                            options.selectCanvasMode(mode, keepingOverlap: overlapWasEdited)
                         }
                         Text(options.canvasMode == .expanded
                             ? "Combine overlapping fields into a larger image."

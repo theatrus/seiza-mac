@@ -4,6 +4,7 @@ import SwiftUI
 struct WelcomeView: View {
     let openPanel: () -> Void
     let stackImages: () -> Void
+    let startMosaic: () -> Void
     let buildMasters: () -> Void
     let openURLs: ([URL]) -> Void
 
@@ -34,6 +35,8 @@ struct WelcomeView: View {
             .controlSize(.large)
             HStack {
                 Button("Stack Images…", action: stackImages)
+                Button("Mosaic…", action: startMosaic)
+                    .help("Stack overlapping light frames or stacked panels as an expanded mosaic")
                 Button("Build Calibration Masters…", action: buildMasters)
             }
             Text("Drop images, a folder, or a TXT/CSV image list here")

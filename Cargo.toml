@@ -5,7 +5,7 @@ members = ["Rust/seiza-analysis", "Rust/seiza-mac-core"]
 [workspace.dependencies]
 seiza-fits = "=0.15.1"
 seiza-image-io = "=0.20.0"
-seiza-stacking = "=0.86.0"
+seiza-stacking = "=0.87.0"
 
 [profile.release]
 # macOS 27's loader rejects stripped host proc-macro dylibs with a misaligned
