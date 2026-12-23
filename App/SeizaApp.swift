@@ -13,6 +13,7 @@ struct SeizaApp: App {
                     appDelegate.openDocument(nil)
                 },
                 stackImages: { appDelegate.presentStandaloneStack() },
+                startMosaic: { appDelegate.presentStandaloneStack(canvasMode: .expanded) },
                 buildMasters: { CalibrationMasterWindowController.present() },
                 openURLs: { urls in
                     appDelegate.open(urls)
@@ -216,9 +217,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         stackingSession(for: window)?.stackCommandCoordinator.requestStack()
     }
 
-    func presentStandaloneStack() {
+    func presentStandaloneStack(canvasMode: StackCanvasMode = .fixed) {
         ImageStackWindowController.present(id: ImageStackWindowController.standaloneID,
-            urls: [], sourceAccessURLs: []) { [weak self] result in
+            urls: [], sourceAccessURLs: [], canvasMode: canvasMode) { [weak self] result in
                 self?.open(result.results.map(\.output), additionalAccessURLs: result.outputAccessURLs)
             }
     }

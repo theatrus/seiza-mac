@@ -8,7 +8,7 @@ objects in it. Turn a finished image into a camera tour with depth, motion, and
 titles. Image processing and video encoding run locally; optional online
 stellar-distance lookup sends sky coordinates to astronomical catalogues.
 
-[**Download Seiza Desktop for Mac 0.11.3**](https://github.com/theatrus/seiza-mac/releases/download/v0.11.3/Seiza-0.11.3-universal.dmg) · [Release notes and other downloads](https://github.com/theatrus/seiza-mac/releases/latest)
+[**Download Seiza Desktop for Mac 0.11.5**](https://github.com/theatrus/seiza-mac/releases/download/v0.11.5/Seiza-0.11.5-universal.dmg) · [Release notes and other downloads](https://github.com/theatrus/seiza-mac/releases/latest)
 
 [Seiza Desktop website](https://seiza.fyi/#desktop-downloads) · [Desktop release notes](https://seiza.fyi/releases) · [Core, CLI, and libraries](https://github.com/theatrus/seiza) ·
 [Seiza Desktop for Windows](https://github.com/theatrus/seiza-win) ·
@@ -31,7 +31,9 @@ Requires macOS 15 or newer on Apple silicon or Intel. The AI models run on Apple
 
 1. Choose **File → Stack Images…**, then **Add Frames** to import images,
    a folder, or a TXT/CSV image list. An open viewer collection is included
-   automatically. Folders can contain both lights and calibration.
+   automatically. Folders can contain both lights and calibration. For a mosaic,
+   you can instead choose **Mosaic…** on the opening screen; it opens the same
+   window with **Expanded Mosaic** selected.
 2. On **Stack**, keep **Fixed Reference** for one field or choose
    **Expanded Mosaic** for overlapping fields. Lights are selected and
    included calibration is matched automatically.
@@ -45,6 +47,11 @@ If calibration is incomplete, the default stops and explains what needs attentio
 Plate solving and sky-panel analysis are optional, including for mosaics.
 
 ![The Stack tab shows selected lights, automatic calibration and the Stack action](docs/images/stacking-calibration/direct-stack.jpg)
+
+## New in 0.11.5
+
+The opening screen has a **Mosaic…** button. It opens Stack Images with
+**Expanded Mosaic** selected. See the [0.11.5 release notes](docs/releases/v0.11.5.md).
 
 ## New in 0.11.3
 
@@ -529,7 +536,7 @@ and refits the whole frame as its window changes size.
 
 ## Download
 
-[**Download Seiza Desktop for Mac 0.11.3**](https://github.com/theatrus/seiza-mac/releases/download/v0.11.3/Seiza-0.11.3-universal.dmg), open it, and drag `Seiza.app` to Applications.
+[**Download Seiza Desktop for Mac 0.11.5**](https://github.com/theatrus/seiza-mac/releases/download/v0.11.5/Seiza-0.11.5-universal.dmg), open it, and drag `Seiza.app` to Applications.
 
 Or install with [Homebrew](https://brew.sh) from the
 [theatrus/homebrew-seiza tap](https://github.com/theatrus/homebrew-seiza):
@@ -603,8 +610,8 @@ DerivedData/Build/Products/Debug/Seiza.app
 
 Open `Seiza.xcodeproj` to run and sign it with a local development team.
 
-This branch targets `seiza-cabi`/`seiza` 0.73.1,
-`seiza-parallax` 0.44.0, `seiza-stacking` 0.86.0, `seiza-compose` 0.22.0 and
+This branch targets `seiza-cabi`/`seiza` 0.73.3,
+`seiza-parallax` 0.45.0, `seiza-stacking` 0.87.0, `seiza-compose` 0.23.0 and
 `seiza-download` 0.16.1.
 The shared file coordinator introduced by [Seiza #406](https://github.com/theatrus/seiza/pull/406)
 is upstream. Swift calls its C ABI directly; the Mac calibration coordinator has

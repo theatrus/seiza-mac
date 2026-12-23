@@ -6,6 +6,8 @@ path needs no plate-solving or sky-panel analysis.
 ## Stack selected lights on an expanding canvas
 
 1. Open images, a directory, or a TXT/CSV image list and choose **File → Stack Images…**.
+   To start without open images, choose **Mosaic…** on the opening screen, then
+   **Add Frames**; **Expanded Mosaic** is already selected.
 2. On **Stack**, choose **Stacking Mode → Expanded Mosaic**. All lights are
    selected, and included calibration is matched automatically.
 3. Choose **Stack…** and an output destination. Frame selection, filter splitting

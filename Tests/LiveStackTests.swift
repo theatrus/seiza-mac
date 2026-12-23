@@ -2134,6 +2134,20 @@ final class LiveStackFilterSessionTests: XCTestCase {
 }
 
 final class MosaicStackingBoundaryTests: XCTestCase {
+    func testCanvasModeBringsItsOverlapUntilTheUserSetsOne() {
+        var options = ImageStackOptions()
+        options.selectCanvasMode(.expanded, keepingOverlap: false)
+        XCTAssertEqual(options.canvasMode, .expanded)
+        XCTAssertEqual(options.minimumOverlap, 0.05)
+        options.selectCanvasMode(.fixed, keepingOverlap: false)
+        XCTAssertEqual(options.canvasMode, .fixed)
+        XCTAssertEqual(options.minimumOverlap, ImageStackOptions().minimumOverlap)
+        options.minimumOverlap = 0.3
+        options.selectCanvasMode(.expanded, keepingOverlap: true)
+        XCTAssertEqual(options.canvasMode, .expanded)
+        XCTAssertEqual(options.minimumOverlap, 0.3)
+    }
+
     func testLensGridRetainsMissingCellsAndSupportsOlderCores() throws {
         func grid(_ json: String) throws -> [MosaicResidualCell?]? {
             MosaicResidualCell.readGrid(try JSONSerialization.jsonObject(with: Data(json.utf8), options: [.fragmentsAllowed]))
