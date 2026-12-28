@@ -188,7 +188,7 @@ final class CalibrationSessionBoundaryTests: XCTestCase {
             if expanded {
                 handle = try StackNativeOpener.openExpanded(paths: [a.path, b.path, again.path],
                     optionsJSON: json, calibration: ImageStackCalibration(), maximumMegasamples: 1,
-                    cancellation: ImageStackCancellation()).handle
+                    cancellation: ImageStackCancellation()).take()
             } else {
                 handle = try StackNativeOpener.open(candidates: [a.path], referenceImagePath: nil,
                     optionsJSON: json, calibration: ImageStackCalibration(bias: biasA, flat: flatA)).handle

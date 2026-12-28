@@ -19,9 +19,67 @@ Each output registers its selected lights onto one expanding canvas. Inputs can
 come from different folders; overlapping panels can connect through other panels.
 No sky-panel analysis or pre-solving catalogs are required for this workflow.
 Native star registration decides which lights join, and disconnected images may
-be rejected. Optional filter splitting creates a separate canvas for each filter.
+be rejected. Filter splitting creates one output for each filter; by default
+they are planned on [one shared canvas](#one-canvas-for-every-filter).
 There is no 512-light selection cap; canvas size and available resources still
 bound what can be processed.
+
+## One canvas for every filter
+
+On **Stack**, choose **Expanded Mosaic**. **Put every filter on one canvas**
+starts on. With two or more filter outputs, Seiza plans one canvas from the
+lights of every filter and stacks each filter onto it. The outputs have the
+same dimensions and pixel positions, so you can combine them into a color
+image without registering them to each other.
+
+- Seiza registers the lights of all filters together. A panel that one filter
+  covers thinly can connect through another filter's exposures. To match in
+  brightness, a filter's lights must still overlap one another.
+- Each filter uses only its own lights, calibration masters and brightness
+  reference. Nothing is blended between filters.
+- The filter whose light anchors the canvas is stacked first. Results stay in
+  the listed order.
+- Planning reads every light once more than separate canvases do.
+- A filter that covers only part of the mosaic gets the full canvas, blank
+  where it has no exposures.
+- A filter gets its own canvas when fewer than half of its lights fit the
+  shared one. Every filter does when the shared canvas exceeds the memory
+  limit, no anchor connects to another light, or the selection mixes mono and
+  color lights. The completion sheet says so.
+- A light that Seiza cannot read normally stops the batch before it writes the
+  first output of that canvas. Outputs already written stay saved.
+- Stacks on a shared canvas accumulate in main memory. The GPU still detects
+  stars, resamples and integrates.
+
+With **Group by sky position**, outputs share a canvas when their lights
+connect through the selected panels of any filter. Without it, Seiza treats
+the selected lights as one mosaic. Turn the option off to give each filter its
+own canvas. Automatic calibration always does, because the core's shared
+planner takes one set of masters for each filter.
+
+### The anchor check
+
+Every other light registers to the anchor, directly or through panels that
+already joined. If the camera was refitted at a different angle before the
+newest light, that light may match its own panel but not the next one. Every
+panel reachable only through the next one is then left out.
+
+Before stacking, Seiza plans the mosaic with the default or scored anchor and
+counts the lights that do not fit. When more than a tenth are left out (and at
+least three, or over a third of a small set), it tries up to three others:
+
+- for one output, lights from the middle and the quarters of the capture-time
+  order;
+- for a shared canvas, the first lights of the next two filters, then a light
+  from the middle of a filter.
+
+Another anchor replaces the default only when it places at least a tenth more
+of the lights. Selections of more than 96 lights are first tried on a sample
+of about 32. The completion sheet names a replaced anchor and says why.
+
+Seiza never replaces a reference you pick in **Processing**, or the central
+panel of prestacked panels. The completion sheet also says so when more than a
+tenth of an output's lights were not stacked, with the most common reason.
 
 ## Optional sky-panel analysis
 
@@ -81,7 +139,8 @@ image puts filter stacks onto one common fixed grid while each channel retains
 its own brightness scale.
 
 **Expanded Mosaic** plans bounds from the full selected light list and retains
-panel edges. The first ordered light anchors geometry and brightness. Automatic
+panel edges. The first ordered light anchors geometry and brightness, unless
+[the anchor check](#the-anchor-check) replaces it. Automatic
 reference selection can choose the anchor. The planner starts empty, so every
 light, including the anchor, is integrated exactly once. Results report canvas
 size, native planning notes and any measured lens correction.
@@ -93,7 +152,8 @@ can select a different reference in Stack.
 
 **Automatic Canvas Memory Limit** estimates available RAM before each mosaic
 from free and inactive pages. It reserves 25% and budgets about 40 bytes per
-sample, up to 1,024 million samples. Each pixel uses one sample per channel.
+sample, up to 1,024 million samples. Filters that share a canvas budget 60
+bytes per sample. Each pixel uses one sample per channel.
 To enter a ceiling manually, turn off the automatic limit under
 **Registration and Canvas Limits**. The planner rejects a canvas beyond the
 ceiling before writing the output.
@@ -102,8 +162,8 @@ The initial minimum overlap is 60% for fixed grids and 5% for expanded canvases.
 Editing the overlap explicitly preserves that value across canvas switches.
 Expanded canvases cannot use local normalization, Bayer drizzle or a shared fixed alignment image.
 Choose local-background, global, or no normalization for expanded mosaics.
-Live acquisition uses a fixed canvas. Separately stacked filter mosaics do not
-promise a shared RGB grid. No new binned or drizzle reintegration controls are
+Live acquisition uses a fixed canvas. Filter mosaics share a grid for RGB only
+through [one shared canvas](#one-canvas-for-every-filter). No new binned or drizzle reintegration controls are
 introduced.
 
 ## Inspect coverage and alignment
