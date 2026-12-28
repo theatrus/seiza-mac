@@ -220,7 +220,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     func presentStandaloneStack(canvasMode: StackCanvasMode = .fixed) {
         ImageStackWindowController.present(id: ImageStackWindowController.standaloneID,
             urls: [], sourceAccessURLs: [], canvasMode: canvasMode) { [weak self] result in
-                self?.open(result.results.map(\.output), additionalAccessURLs: result.outputAccessURLs)
+                guard let self else { return }
+                let outputs = result.results.map(\.output)
+                self.open(outputs, additionalAccessURLs: result.outputAccessURLs)
+                // A replaced anchor or many missing lights must not go unsaid.
+                if result.results.contains(where: { $0.mosaicWarning != nil }) {
+                    self.presentStackSummary(result, in: outputs.first.flatMap { self.documentWindow(for: $0) })
+                }
             }
     }
 
@@ -666,7 +672,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         refreshEditCommandAvailability()
     }
 
-    private func presentStackSummary(_ result: ImageStackBatchResult, in window: NSWindow) {
+    private func presentStackSummary(_ result: ImageStackBatchResult, in window: NSWindow?) {
         let alert = NSAlert()
         alert.messageText = result.results.count == 1 ? "Stack Complete" : "Stacks Complete"
         var lines = result.results.map { single in
@@ -678,6 +684,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             }
             return line
         }
+        let mosaicWarnings = result.results.compactMap { single in
+            single.mosaicWarning.map {
+                result.results.count == 1 ? $0 : "\(single.output.lastPathComponent): \($0)"
+            }
+        }
+        lines.append(contentsOf: mosaicWarnings)
         lines.append(contentsOf: result.results.compactMap { single in
             single.mosaicDiagnostics == nil ? single.referenceNote : nil
         })
@@ -690,7 +702,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 : "\(single.output.lastPathComponent): \(note)")
         }
         alert.informativeText = lines.joined(separator: "\n")
-        alert.alertStyle = .informational
+        alert.alertStyle = mosaicWarnings.isEmpty ? .informational : .warning
         alert.addButton(withTitle: "Done")
         let mosaics = result.results.filter { $0.mosaicDiagnostics != nil }
         if !mosaics.isEmpty {
@@ -706,7 +718,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 .padding(.trailing, 12)
                 .padding(.vertical, 2)
             }
-            .frame(width: 420, height: min(390, max(180, (window.screen?.visibleFrame.height ?? 800) - 300)))
+            .frame(width: 420, height: min(390, max(180, (window?.screen?.visibleFrame.height ?? 800) - 300)))
             let hosting = NSHostingView(rootView: accessory)
             hosting.setFrameSize(hosting.fittingSize)
             alert.accessoryView = hosting
@@ -726,7 +738,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             hosting.setFrameSize(hosting.fittingSize)
             alert.accessoryView = hosting
         }
-        alert.beginSheetModal(for: window)
+        if let window { alert.beginSheetModal(for: window) } else { alert.runModal() }
     }
 
     static func describeStackSnr(_ analysis: StackSnrAnalysis) -> String {

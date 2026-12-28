@@ -3331,6 +3331,15 @@ final class MosaicPanelGroupingTests: XCTestCase {
         XCTAssertEqual(analysis.selectedGroups(frames.map(\.url), splitByFilter: true).count, 4)
         let removedBridge = analysis.selectedGroups([frames[0].url, frames[2].url], splitByFilter: false)
         XCTAssertEqual(removedBridge.count, 2)
+        // Any filter's panels can connect a canvas that filters share;
+        // islands and separate fields never share one.
+        let groups = analysis.selectedGroups(frames.map(\.url), splitByFilter: true)
+        XCTAssertEqual(Set(groups.prefix(3).map(\.canvasKey)).count, 1)
+        XCTAssertNotNil(groups[0].canvasKey)
+        XCTAssertNotEqual(groups[3].canvasKey, groups[0].canvasKey)
+        XCTAssertTrue(ImageStackGrouping.canShareCanvas(groups))
+        XCTAssertEqual(Set(removedBridge.map(\.canvasKey)).count, 2)
+        XCTAssertFalse(ImageStackGrouping.canShareCanvas(removedBridge))
         XCTAssertEqual(Set(removedBridge.map(\.filenameSuffix)).count, 2)
         let last = try XCTUnwrap(analysis.selectedGroups([frames[3].url], splitByFilter: false).first)
         XCTAssertEqual(last.title, "Sky field 2")

@@ -108,6 +108,14 @@ struct SkyPanelAnalysis: Sendable {
         for (fieldIndex, field) in fields.enumerated() {
             let urls = field.panels.flatMap(\.frames).map(\.url).filter(selected.contains)
             guard !urls.isEmpty else { continue }
+            // Lights connected through any filter's panels can share a canvas;
+            // islands left by a deselected bridge panel cannot.
+            let all = urls.compactMap { index[$0] }
+            guard let islands = try? SkyPanelGrouping.group(all.map { solved[$0] },
+                overlaps: all.map { i in all.map { overlaps[i][$0] } }) else { continue }
+            let islandByURL = Dictionary(uniqueKeysWithValues: islands.flatMap { island in
+                island.panels.flatMap(\.frames).map { ($0.url, island.id) }
+            })
             for filter in ImageStackGrouping.groups(for: urls, splitByFilter: splitByFilter) {
                 let indices = filter.inputs.compactMap { index[$0] }
                 let frames = indices.map { solved[$0] }
@@ -119,7 +127,8 @@ struct SkyPanelAnalysis: Sendable {
                     let suffix = "field-\(fieldIndex + 1)" + (regions.count > 1 ? "-region-\(region + 1)" : "")
                         + (filter.filter.map { "-" + $0.filenameSuffix } ?? "")
                     outputs.append(ImageStackGroup(id: "\(field.id)-\(filter.id)-\(region)", filter: filter.filter,
-                        inputs: component.panels.flatMap(\.frames).map(\.url), fieldTitle: fieldName, outputSuffix: suffix))
+                        inputs: component.panels.flatMap(\.frames).map(\.url), fieldTitle: fieldName, outputSuffix: suffix,
+                        canvasKey: islandByURL[component.panels[0].frames[0].url].map { "\(field.id)-\($0)" }))
                 }
             }
         }

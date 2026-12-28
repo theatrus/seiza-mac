@@ -8,7 +8,7 @@ objects in it. Turn a finished image into a camera tour with depth, motion, and
 titles. Image processing and video encoding run locally; optional online
 stellar-distance lookup sends sky coordinates to astronomical catalogues.
 
-[**Download Seiza Desktop for Mac 0.11.5**](https://github.com/theatrus/seiza-mac/releases/download/v0.11.5/Seiza-0.11.5-universal.dmg) · [Release notes and other downloads](https://github.com/theatrus/seiza-mac/releases/latest)
+[**Download Seiza Desktop for Mac 0.11.6**](https://github.com/theatrus/seiza-mac/releases/download/v0.11.6/Seiza-0.11.6-universal.dmg) · [Release notes and other downloads](https://github.com/theatrus/seiza-mac/releases/latest)
 
 [Seiza Desktop website](https://seiza.fyi/#desktop-downloads) · [Desktop release notes](https://seiza.fyi/releases) · [Core, CLI, and libraries](https://github.com/theatrus/seiza) ·
 [Seiza Desktop for Windows](https://github.com/theatrus/seiza-win) ·
@@ -36,7 +36,10 @@ Requires macOS 15 or newer on Apple silicon or Intel. The AI models run on Apple
    window with **Expanded Mosaic** selected.
 2. On **Stack**, keep **Fixed Reference** for one field or choose
    **Expanded Mosaic** for overlapping fields. Lights are selected and
-   included calibration is matched automatically.
+   included calibration is matched automatically. In an expanded mosaic, filter
+   outputs share [one canvas](docs/MOSAIC-STACKING.md#one-canvas-for-every-filter)
+   and line up pixel for pixel. When calibration files are matched automatically,
+   each filter still has its own canvas.
 3. Choose **Stack…**, pick where to save, and start. Seiza builds or reuses the
    calibration masters, aligns and combines the lights, and opens the saved
    linear FITS result. If lights are split by filter, choose an output folder.
@@ -47,6 +50,12 @@ If calibration is incomplete, the default stops and explains what needs attentio
 Plate solving and sky-panel analysis are optional, including for mosaics.
 
 ![The Stack tab shows selected lights, automatic calibration and the Stack action](docs/images/stacking-calibration/direct-stack.jpg)
+
+## New in 0.11.6
+
+Expanded mosaics put every filter on one canvas, so the outputs line up pixel
+for pixel. Seiza also checks the light that anchors a mosaic, and tries others
+when it leaves many lights out. See the [0.11.6 release notes](docs/releases/v0.11.6.md).
 
 ## New in 0.11.5
 
@@ -536,7 +545,7 @@ and refits the whole frame as its window changes size.
 
 ## Download
 
-[**Download Seiza Desktop for Mac 0.11.5**](https://github.com/theatrus/seiza-mac/releases/download/v0.11.5/Seiza-0.11.5-universal.dmg), open it, and drag `Seiza.app` to Applications.
+[**Download Seiza Desktop for Mac 0.11.6**](https://github.com/theatrus/seiza-mac/releases/download/v0.11.6/Seiza-0.11.6-universal.dmg), open it, and drag `Seiza.app` to Applications.
 
 Or install with [Homebrew](https://brew.sh) from the
 [theatrus/homebrew-seiza tap](https://github.com/theatrus/homebrew-seiza):

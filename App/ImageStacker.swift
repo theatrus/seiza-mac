@@ -101,15 +101,17 @@ enum StackCanvasMode: String, CaseIterable, Identifiable, Sendable {
 }
 
 enum MosaicCanvasBudget {
-    static func automaticLimit(availableBytes: UInt64) throws -> Int {
-        let limit = (availableBytes - availableBytes / 4) / 40_000_000
+    /// A shared canvas keeps the finished filter's stack open while the next
+    /// filter is placed on its grid, so half a canvas more is budgeted.
+    static func automaticLimit(availableBytes: UInt64, sharedCanvas: Bool = false) throws -> Int {
+        let limit = (availableBytes - availableBytes / 4) / (sharedCanvas ? 60_000_000 : 40_000_000)
         guard limit > 0 else {
             throw ImageStackError.core("Too little memory is available to plan a mosaic. Free memory and try again.")
         }
         return Int(min(limit, 1_024))
     }
 
-    static func currentLimit() throws -> Int {
+    static func currentLimit(sharedCanvas: Bool = false) throws -> Int {
         let host = mach_host_self()
         defer { _ = mach_port_deallocate(mach_task_self_, host) }
         var memory = vm_statistics64_data_t()
@@ -124,7 +126,7 @@ enum MosaicCanvasBudget {
         }
         // Inactive pages can be reclaimed under pressure. The free count includes speculative pages.
         let availablePages = UInt64(memory.free_count) + UInt64(memory.inactive_count)
-        return try automaticLimit(availableBytes: availablePages * UInt64(vm_kernel_page_size))
+        return try automaticLimit(availableBytes: availablePages * UInt64(vm_kernel_page_size), sharedCanvas: sharedCanvas)
     }
 }
 
@@ -157,6 +159,8 @@ struct ImageStackOptions: Equatable, Sendable {
         canvasMode == .expanded && removesTransients
             && (normalization == .global || normalization == .localBackground)
     }
+
+    var appliesMosaicBackgroundMatching: Bool { matchesMosaicBackgrounds && normalization != .none }
 
     var normalization = StackNormalizationMode.global
     var localTileSize = 256
@@ -266,6 +270,20 @@ struct ImageStackOptions: Equatable, Sendable {
         _ = try Self.processingIdentity(saved)
         var value = try JSONSerialization.jsonObject(with: Data(saved.utf8)) as! [String: Any]
         value["gpu"] = try JSONSerialization.jsonObject(with: Data(gpuJSON.utf8))
+        return String(decoding: try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), as: UTF8.self)
+    }
+
+    /// Core 0.73.3 panics when it places lights of a megasample or more while
+    /// any stack accumulates on the GPU: the prepared pixels stay there. Stacks
+    /// on a shared canvas accumulate in main memory; the GPU still detects,
+    /// resamples and integrates.
+    static func accumulatingInMemory(_ json: String) throws -> String {
+        guard var value = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else {
+            throw ImageStackError.core("Could not encode stacking options.")
+        }
+        var gpu = value["gpu"] as? [String: Any] ?? ["enabled": true]
+        gpu["accumulator"] = false
+        value["gpu"] = gpu
         return String(decoding: try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), as: UTF8.self)
     }
 
@@ -612,7 +630,7 @@ enum StackNativeOpener {
         paths: [String], optionsJSON: String, calibration: ImageStackCalibration,
         maximumMegasamples manualLimit: Int?, cancellation: ImageStackCancellation,
         libraryPlan: LibraryPreparedPlan? = nil
-    ) throws -> (handle: OpaquePointer, note: String, sensorRegions: [MosaicResidualCell?]?) {
+    ) throws -> PlannedMosaic {
         guard paths.count >= 2 else {
             throw ImageStackError.invalidRequest("Choose at least two mosaic lights.")
         }
@@ -653,6 +671,103 @@ enum StackNativeOpener {
             }
         }
         }
+        return try adoptPlannedCanvas(handle, error: &error, cancellation: cancellation)
+    }
+
+    /// Plans one canvas over every filter's lights and starts an empty stack
+    /// for the first of them. Its first light anchors the geometry. Other
+    /// filters join with `openOnCanvas`.
+    static func openJointCanvas(
+        channels: [MosaicCanvasChannel], optionsJSON: String, matchesBackgrounds: Bool,
+        maximumMegasamples manualLimit: Int?, cancellation: ImageStackCancellation
+    ) throws -> PlannedMosaic {
+        let paths = channels.flatMap(\.paths)
+        guard !channels.isEmpty, channels.allSatisfy({ !$0.paths.isEmpty }) else {
+            throw ImageStackError.invalidRequest("Every filter on a shared canvas needs lights.")
+        }
+        guard Set(paths).count == paths.count else {
+            throw ImageStackError.invalidRequest("Mosaic lights must be distinct across filters.")
+        }
+        if cancellation.isCancelled { throw CancellationError() }
+        let maximumMegasamples = try manualLimit ?? MosaicCanvasBudget.currentLimit(sharedCanvas: channels.count > 1)
+        guard (1...4096).contains(maximumMegasamples) else {
+            throw ImageStackError.invalidRequest("Canvas limit must be between 1 and 4096 million samples.")
+        }
+        let channelsJSON = String(decoding: try JSONEncoder().encode(channels), as: UTF8.self)
+        let configuration = try ImageStackOptions.accumulatingInMemory(optionsJSON)
+        var error: UnsafeMutablePointer<CChar>?
+        defer { if let error { seiza_string_free(error) } }
+        let handle = channelsJSON.withCString { channels in
+            configuration.withCString { options in
+                seiza_live_stacker_open_fits_joint_canvas(channels, 0, options,
+                    maximumMegasamples, cancellation.nativeSignal?.pointer, &error)
+            }
+        }
+        return try adoptPlannedCanvas(handle, error: &error, cancellation: cancellation,
+            sharedCanvasMatchesBackgrounds: matchesBackgrounds)
+    }
+
+    /// Starts an empty stack for another filter on `source`'s canvas. The grid,
+    /// panel geometry and lens correction are reused and never grow; nothing
+    /// integrated there is copied. The first light anchors the new filter's
+    /// brightness and must register, or the open fails.
+    static func openOnCanvas(
+        _ source: MosaicCanvasSource, paths: [String], optionsJSON: String, calibration: ImageStackCalibration,
+        matchesBackgrounds: Bool, cancellation: ImageStackCancellation
+    ) throws -> PlannedMosaic {
+        guard paths.count >= 2 else {
+            throw ImageStackError.invalidRequest("Choose at least two mosaic lights.")
+        }
+        guard Set(paths).count == paths.count else {
+            throw ImageStackError.invalidRequest("Mosaic lights must be distinct.")
+        }
+        if cancellation.isCancelled { throw CancellationError() }
+        let pathsJSON = String(decoding: try JSONEncoder().encode(paths), as: UTF8.self)
+        let configuration = try ImageStackOptions.accumulatingInMemory(optionsJSON)
+        var error: UnsafeMutablePointer<CChar>?
+        defer { if let error { seiza_string_free(error) } }
+        let handle = withOptionalCString(calibration.bias?.path) { bias in
+            withOptionalCString(calibration.dark?.path) { dark in
+                withOptionalCString(calibration.flat?.path) { flat in
+                    pathsJSON.withCString { paths in
+                        configuration.withCString { options in
+                            seiza_live_stacker_open_fits_on_canvas(source.handle, paths, bias, dark, flat,
+                                calibration.overridesDarkExposure ? calibration.darkExposureSeconds : 0,
+                                options, cancellation.nativeSignal?.pointer, &error)
+                        }
+                    }
+                }
+            }
+        }
+        return try adoptPlannedCanvas(handle, error: &error, cancellation: cancellation,
+            sharedCanvasMatchesBackgrounds: matchesBackgrounds, inheritedNotes: source.nativeNoteCount)
+    }
+
+    /// The notes that apply to a stack: those of its canvas and its own, but
+    /// not the count of lights the filter before it could not place.
+    static func ownNotes(_ native: [String], inherited: Int) -> (notes: [String], unplaced: Int) {
+        var unplaced = 0
+        var notes: [String] = []
+        for (index, note) in native.enumerated() {
+            if let end = note.range(of: " channel lights could not register or normalize on the shared canvas")?.lowerBound {
+                if index < inherited { continue }
+                if let count = Int(note[..<end]) { unplaced = count }
+            }
+            notes.append(note)
+        }
+        return (notes, unplaced)
+    }
+
+    /// Wraps a freshly planned, still empty expanded stack, or releases it.
+    ///
+    /// A shared canvas is planned without normalization, so the planner always
+    /// notes that panel background matching is off. The filter stacked on it
+    /// applies its own setting; the note goes when that setting is on.
+    /// `inheritedNotes` counts the native notes that came from the source stack.
+    private static func adoptPlannedCanvas(
+        _ handle: OpaquePointer?, error: inout UnsafeMutablePointer<CChar>?, cancellation: ImageStackCancellation,
+        sharedCanvasMatchesBackgrounds: Bool = false, inheritedNotes: Int = 0
+    ) throws -> PlannedMosaic {
         // Take ownership before observing cancellation: even cancelled opens may return a handle.
         guard let handle else {
             if cancellation.isCancelled { throw CancellationError() }
@@ -673,15 +788,20 @@ enum StackNativeOpener {
                 defer { seiza_string_free(value) }
                 return Data(bytes: value, count: strlen(value))
             }
-            let notes = try JSONDecoder().decode([String].self,
+            let native = try JSONDecoder().decode([String].self,
                 from: readJSON(seiza_live_stacker_expansion_planning_notes_json))
+            var (notes, unplaced) = ownNotes(native, inherited: inheritedNotes)
+            if sharedCanvasMatchesBackgrounds {
+                notes.removeAll { $0.hasPrefix("Panel background matching is off") }
+            }
             let lens = try JSONSerialization.jsonObject(with: readJSON(seiza_live_stacker_expanded_lens_json), options: [.fragmentsAllowed])
             var note = "Expanded mosaic canvas: \(seiza_live_stacker_width(handle)) × \(seiza_live_stacker_height(handle)), \(seiza_live_stacker_channels(handle)) channel(s)."
             if let lens = lens as? [String: Any], let shift = lens["largestShiftPixels"] as? Double {
                 note += String(format: " Lens correction: %.2f sensor pixels maximum shift.", shift)
             }
             if !notes.isEmpty { note += " " + notes.joined(separator: " ") }
-            return (handle, note, MosaicResidualCell.readGrid(lens))
+            return PlannedMosaic(handle: handle, note: note, planningNotes: notes, unplacedOnSharedCanvas: unplaced,
+                nativeNoteCount: native.count, sensorRegions: MosaicResidualCell.readGrid(lens))
         } catch {
             seiza_live_stacker_free(handle)
             throw error
@@ -859,6 +979,10 @@ struct ImageStackRequest: Sendable {
     let inputsArePrestacked: Bool
     let additionalProtectedSources: [URL]
     let libraryPlan: LibraryPreparedPlan?
+    /// Expanded stacks of one batch with the same key are planned on one
+    /// canvas, so their outputs share dimensions and pixel positions. Nil
+    /// plans this stack on its own canvas.
+    let sharedCanvasKey: String?
 
     var canLearnMosaicDefects: Bool {
         options.canvasMode == .expanded && options.learnsMosaicDefects && inputs.count >= 3
@@ -880,7 +1004,8 @@ struct ImageStackRequest: Sendable {
         mosaicReference: URL? = nil,
         inputsArePrestacked: Bool = false,
         additionalProtectedSources: [URL] = [],
-        libraryPlan: LibraryPreparedPlan? = nil
+        libraryPlan: LibraryPreparedPlan? = nil,
+        sharedCanvasKey: String? = nil
     ) {
         self.inputs = inputs
         self.output = output
@@ -893,6 +1018,32 @@ struct ImageStackRequest: Sendable {
         self.inputsArePrestacked = inputsArePrestacked
         self.additionalProtectedSources = additionalProtectedSources
         self.libraryPlan = libraryPlan
+        self.sharedCanvasKey = sharedCanvasKey
+    }
+
+    func validate() throws {
+        guard inputs.count >= 2 else {
+            throw ImageStackError.invalidRequest("Choose at least two images to stack.")
+        }
+        if options.canvasMode == .expanded, referenceImage != nil {
+            throw ImageStackError.invalidRequest("Expanded mosaics cannot use a shared fixed alignment image.")
+        }
+        if sharedCanvasKey != nil, options.canvasMode != .expanded {
+            throw ImageStackError.invalidRequest("Only expanded mosaics can share a canvas.")
+        }
+        if sharedCanvasKey != nil, libraryPlan != nil {
+            throw ImageStackError.invalidRequest("A shared mosaic canvas cannot use graded per-light calibration.")
+        }
+        if let message = options.validationMessage ?? calibration.validationMessage(for: inputs) {
+            throw ImageStackError.invalidRequest(message)
+        }
+    }
+
+    /// Opens every source and output for reading or writing. Balance each
+    /// returned URL with `stopAccessingSecurityScopedResource`.
+    func startAccess() -> [URL] {
+        Set(protectedSources + (libraryPlan?.accessURLs ?? []) + [output, outputAccessURL].compactMap { $0 })
+            .filter { $0.startAccessingSecurityScopedResource() }
     }
 }
 
@@ -903,6 +1054,10 @@ struct ImageStackGroup: Identifiable, Sendable {
 
     var fieldTitle: String? = nil
     var outputSuffix: String? = nil
+    /// Outputs with the same key cover one connected patch of sky, so their
+    /// expanded mosaics can share a canvas. Nil when nothing separated the
+    /// lights by sky position: every output of the batch is then one mosaic.
+    var canvasKey: String? = nil
 
     var title: String {
         if let fieldTitle { return fieldTitle + (filter.map { " · " + $0.title } ?? "") }
@@ -915,6 +1070,11 @@ struct ImageStackGroup: Identifiable, Sendable {
 }
 
 enum ImageStackGrouping {
+    /// Whether any two outputs cover the same connected patch of sky.
+    static func canShareCanvas(_ groups: [ImageStackGroup]) -> Bool {
+        Dictionary(grouping: groups) { $0.canvasKey ?? "" }.values.contains { $0.count > 1 }
+    }
+
     static func hasMultipleDetectedFilters(in urls: [URL]) -> Bool {
         Set(urls.compactMap { ImageFilenameFilter.detect(in: $0)?.id }).count > 1
     }
@@ -1006,6 +1166,9 @@ struct ImageStackResult: Sendable {
     var referenceNote: String? = nil
     var matchedMosaicBackgrounds = false
     var mosaicDiagnostics: MosaicStackDiagnostics? = nil
+    /// Something about the mosaic the person should see without opening the
+    /// details: a replaced anchor, or a large share of lights left out.
+    var mosaicWarning: String? = nil
 }
 
 struct ImageStackBatchResult: Sendable {
@@ -1076,30 +1239,16 @@ enum ImageStackEngine {
     static func stack(
         request: ImageStackRequest,
         cancellation: ImageStackCancellation,
-        progress: @Sendable (ImageStackProgress) -> Void
+        progress: @Sendable (ImageStackProgress) -> Void,
+        opening: MosaicOpening? = nil,
+        sharedCanvas: SharedMosaicCanvas? = nil,
+        separateReason: String? = nil
     ) throws -> ImageStackResult {
-        guard request.inputs.count >= 2 else {
-            throw ImageStackError.invalidRequest("Choose at least two images to stack.")
-        }
-        if request.options.canvasMode == .expanded, request.referenceImage != nil {
-            throw ImageStackError.invalidRequest("Expanded mosaics cannot use a shared fixed alignment image.")
-        }
-        if let message = request.options.validationMessage
-            ?? request.calibration.validationMessage(for: request.inputs) {
-            throw ImageStackError.invalidRequest(message)
-        }
+        // Taking the plan below leaves nothing to close.
+        defer { opening?.plan.close() }
+        try request.validate()
 
-        let accessURLs = Set(
-            request.protectedSources + (request.libraryPlan?.accessURLs ?? []) + [
-                request.calibration.bias,
-                request.calibration.dark,
-                request.calibration.flat,
-                request.output,
-                request.outputAccessURL,
-                request.referenceImage,
-            ].compactMap { $0 }
-        )
-        let accessedURLs = accessURLs.filter { $0.startAccessingSecurityScopedResource() }
+        let accessedURLs = request.startAccess()
         defer { accessedURLs.forEach { $0.stopAccessingSecurityScopedResource() } }
         try StackInputProtection.validate(output: request.output, sources: request.protectedSources)
 
@@ -1114,16 +1263,13 @@ enum ImageStackEngine {
         ))
 
         if let plan = request.libraryPlan { try CalibrationLibraryService.verify(plan.review.sources) }
-        var optionsJSON = String(decoding: try request.options.jsonData, as: UTF8.self)
+        let optionsJSON = String(decoding: try request.options.jsonData, as: UTF8.self)
         var errorPointer: UnsafeMutablePointer<CChar>?
         let expanded = request.options.canvasMode == .expanded
-        var orderedInputs = expanded ? try StackReferenceSelector.mosaicOrder(request.inputs,
-            centeringSolvedPanels: request.inputsArePrestacked && request.mosaicReference == nil
-                && !request.choosesReferenceAutomatically) : request.inputs
-        if cancellation.isCancelled { throw CancellationError() }
-        let defaultReference = expanded ? request.mosaicReference ?? orderedInputs[0] : orderedInputs[0]
-        var candidates = [defaultReference]
-        if request.choosesReferenceAutomatically {
+        var orderedInputs = request.inputs
+        var candidates = [orderedInputs[0]]
+        // An expanded mosaic orders and scores its lights as it is planned.
+        if !expanded, request.choosesReferenceAutomatically {
             progress(ImageStackProgress(phase: .preparing,
                 message: "Scoring \(request.inputs.count) channel reference candidates…",
                 completedFrames: 0, totalFrames: request.inputs.count, acceptedFrames: 0, rejectedFrames: 0))
@@ -1131,37 +1277,24 @@ enum ImageStackEngine {
             if cancellation.isCancelled { throw CancellationError() }
             candidates = ranked.candidateIndices.map { orderedInputs[$0] }
         }
-        progress(ImageStackProgress(phase: .preparing,
+        if !expanded { progress(ImageStackProgress(phase: .preparing,
             message: request.referenceImage == nil ? "Opening channel reference…"
                 : "Aligning channel reference to shared image (up to \(candidates.count) candidates)…",
-            completedFrames: 0, totalFrames: request.inputs.count, acceptedFrames: 0, rejectedFrames: 0))
+            completedFrames: 0, totalFrames: request.inputs.count, acceptedFrames: 0, rejectedFrames: 0)) }
         var canvasNote: String?
-        var sensorRegions: [MosaicResidualCell?]?
+        var planned: MosaicOpening?
         let opened: (handle: OpaquePointer, selection: StackChannelReferenceSelection?)
         if expanded {
-            let anchor = candidates[0]
-            guard orderedInputs.contains(anchor) else {
-                throw ImageStackError.invalidRequest("Choose a mosaic reference from the selected lights.")
+            let mosaic = try opening ?? MosaicAnchor.openOwnCanvas(request, cancellation: cancellation) { message in
+                progress(ImageStackProgress(phase: .preparing, message: message, completedFrames: 0,
+                    totalFrames: request.inputs.count, acceptedFrames: 0, rejectedFrames: 0))
             }
-            orderedInputs = [anchor] + orderedInputs.filter { $0 != anchor }
-            let paths = orderedInputs.map(\.path)
-            var defectNote: String?
-            if request.canLearnMosaicDefects {
-                progress(ImageStackProgress(phase: .preparing,
-                    message: "Learning sensor defects from dithered lights…",
-                    completedFrames: 0, totalFrames: paths.count, acceptedFrames: 0, rejectedFrames: 0))
-                let prepared = try StackNativeOpener.learnMosaicDefects(paths: paths,
-                    options: request.options, calibration: request.calibration, cancellation: cancellation)
-                optionsJSON = prepared.optionsJSON
-                defectNote = prepared.note
-            }
-            let plan = try StackNativeOpener.openExpanded(paths: paths, optionsJSON: optionsJSON,
-                calibration: request.calibration, maximumMegasamples: request.options.maximumCanvasMegasamples,
-                cancellation: cancellation, libraryPlan: request.libraryPlan)
-            opened = (plan.handle, nil)
-            sensorRegions = plan.sensorRegions
-            canvasNote = [plan.note, "Mosaic reference: \(anchor.lastPathComponent).", defectNote]
-                .compactMap { $0 }.joined(separator: " ")
+            planned = mosaic
+            orderedInputs = mosaic.inputs
+            candidates = [orderedInputs[0]]
+            opened = (try mosaic.plan.take(), nil)
+            canvasNote = MosaicAnchor.join(mosaic.plan.note,
+                "Mosaic reference: \(orderedInputs[0].lastPathComponent).", mosaic.options.defectNote)
         } else if let plan = request.libraryPlan {
             // Each ranked candidate must open with its own complete calibration
             // gate. A failed open owns no state and cannot leak the previous set.
@@ -1297,6 +1430,18 @@ enum ImageStackEngine {
         guard seiza_live_stacker_accepted_frames(liveStacker) > 1 else {
             throw ImageStackError.noAdditionalFrames(dispositions)
         }
+        // The next filter borrows this stack's grid, which finishing releases.
+        if let sharedCanvas, let handle = liveStacker, let planned {
+            let accepted = Int(seiza_live_stacker_accepted_frames(handle))
+            let rejected = Int(seiza_live_stacker_rejected_frames(handle)) + unreadableFrames
+            try sharedCanvas.handOff(from: MosaicCanvasSource(handle: handle,
+                nativeNoteCount: planned.plan.nativeNoteCount)) { message in
+                progress(ImageStackProgress(phase: .preparing, message: message,
+                    completedFrames: request.inputs.count, totalFrames: request.inputs.count,
+                    acceptedFrames: accepted, rejectedFrames: rejected))
+            }
+            if cancellation.isCancelled { throw CancellationError() }
+        }
         tryMeasureSnr(
             liveStacker,
             scheduledDepths: snrDepths,
@@ -1401,10 +1546,13 @@ enum ImageStackEngine {
         } catch {
             throw ImageStackError.core(error.localizedDescription)
         }
+        let rejected = reintegrated.map { $0.rejectedFrames + unreadableFrames } ?? rejectedBeforeFinish
+        let rejectionWarning = expanded ? MosaicAnchor.rejectionWarning(dispositions, rejected: rejected,
+            total: request.inputs.count, pinnedReference: MosaicAnchor.isPinned(request)) : nil
         return ImageStackResult(
             output: request.output,
             acceptedFrames: reintegrated?.acceptedFrames ?? acceptedBeforeFinish,
-            rejectedFrames: reintegrated.map { $0.rejectedFrames + unreadableFrames } ?? rejectedBeforeFinish,
+            rejectedFrames: rejected,
             dispositions: dispositions,
             snrAnalysis: StackSnrAnalyzer.analyze(snrSamples),
             snrWarning: snrWarning,
@@ -1414,7 +1562,8 @@ enum ImageStackEngine {
             },
             matchedMosaicBackgrounds: mosaicScratch != nil,
             mosaicDiagnostics: expanded ? MosaicStackDiagnostics(coverage: coverage, dispositions: dispositions,
-                                                                  sensorRegions: sensorRegions) : nil
+                                                                  sensorRegions: planned?.plan.sensorRegions) : nil,
+            mosaicWarning: MosaicAnchor.join(separateReason, planned?.anchorNote, rejectionWarning)
         )
     }
 
@@ -1484,24 +1633,58 @@ enum ImageStackBatchEngine {
             try StackInputProtection.validate(output: job.request.output, sources: sources + outputs)
             outputs.append(job.request.output)
         }
+        let canvases = SharedMosaicCanvas.group(request.jobs, cancellation: cancellation)
+        defer { canvases.values.forEach { $0.close() } }
+        // Planning a shared canvas reads the lights of all its filters.
+        var accessedURLs: [URL] = []
+        defer { accessedURLs.forEach { $0.stopAccessingSecurityScopedResource() } }
+        for index in canvases.keys.sorted() {
+            try request.jobs[index].request.validate()
+            accessedURLs += request.jobs[index].request.startAccess()
+        }
         let totalFrames = request.jobs.reduce(0) { $0 + $1.request.inputs.count }
         var completedFrames = 0
         var acceptedFrames = 0
         var rejectedFrames = 0
-        var results: [ImageStackResult] = []
+        var results: [Int: ImageStackResult] = [:]
+        var completedOutputs: [URL] = []
+        var pending = Array(request.jobs.indices)
+        var active: SharedMosaicCanvas?
 
-        for job in request.jobs {
-            if cancellation.isCancelled {
-                throw ImageStackBatchCancellation(
-                    completedOutputs: results.map(\.output)
-                )
-            }
-            let prefix = request.jobs.count > 1 ? "\(job.group.title): " : ""
+        while let first = pending.first {
+            // A started canvas runs to its last filter before anything else,
+            // so its handed-over stack is not held across other work.
+            var index = first
             let completedBeforeJob = completedFrames
             let acceptedBeforeJob = acceptedFrames
             let rejectedBeforeJob = rejectedFrames
             let result: ImageStackResult
             do {
+                if cancellation.isCancelled { throw CancellationError() }
+                var canvas = active?.nextJob == nil ? canvases[index] : active
+                var opening: MosaicOpening?
+                var separateReason: String?
+                if let shared = canvas {
+                    if !shared.isPlanned {
+                        try shared.plan { message in
+                            progress(ImageStackProgress(phase: .preparing, message: "Shared canvas: " + message,
+                                completedFrames: completedBeforeJob, totalFrames: totalFrames,
+                                acceptedFrames: acceptedBeforeJob, rejectedFrames: rejectedBeforeJob))
+                        }
+                    }
+                    if let next = shared.nextJob {
+                        active = shared
+                        // The filter whose light anchors the canvas runs first.
+                        index = next
+                        opening = try shared.take()
+                    } else {
+                        // Every filter still waiting could not join the others.
+                        separateReason = shared.separateReason(index)
+                        canvas = nil
+                    }
+                }
+                let job = request.jobs[index]
+                let prefix = request.jobs.count > 1 ? "\(job.group.title): " : ""
                 result = try ImageStackEngine.stack(
                     request: job.request,
                     cancellation: cancellation,
@@ -1515,21 +1698,19 @@ enum ImageStackBatchEngine {
                             rejectedFrames: rejectedBeforeJob + update.rejectedFrames,
                             phaseFraction: update.phaseFraction
                         ))
-                    }
+                    },
+                    opening: opening, sharedCanvas: canvas, separateReason: separateReason
                 )
             } catch is CancellationError {
-                throw ImageStackBatchCancellation(
-                    completedOutputs: results.map(\.output)
-                )
+                throw ImageStackBatchCancellation(completedOutputs: completedOutputs)
             } catch {
-                guard !results.isEmpty else { throw error }
-                throw ImageStackBatchFailure(
-                    underlying: error,
-                    completedOutputs: results.map(\.output)
-                )
+                guard !completedOutputs.isEmpty else { throw error }
+                throw ImageStackBatchFailure(underlying: error, completedOutputs: completedOutputs)
             }
-            results.append(result)
-            completedFrames += job.request.inputs.count
+            pending.removeAll { $0 == index }
+            results[index] = result
+            completedOutputs.append(result.output)
+            completedFrames += request.jobs[index].request.inputs.count
             acceptedFrames += result.acceptedFrames
             rejectedFrames += result.rejectedFrames
         }
@@ -1537,7 +1718,13 @@ enum ImageStackBatchEngine {
             request.jobs.compactMap { $0.request.outputAccessURL }
         ))
         return ImageStackBatchResult(
-            results: results,
+            results: request.jobs.indices.compactMap { index in
+                guard var result = results[index] else { return nil }
+                if let shared = canvases[index]?.sharedNote(index) {
+                    result.referenceNote = MosaicAnchor.join(result.referenceNote, shared)
+                }
+                return result
+            },
             outputAccessURLs: outputAccessURLs
         )
     }
@@ -1767,6 +1954,7 @@ struct ImageStackWorkflowView: View {
     @State private var automaticReferenceGroups: Set<String> = []
     @State private var referenceImage: URL?
     @State private var options = ImageStackOptions()
+    @State private var sharesMosaicCanvas = true
     @State private var matchesMosaicBackgrounds = true
     @State private var correctsMosaicGradient = true
     @State private var lastManualCanvasLimit = 256
@@ -2004,12 +2192,21 @@ struct ImageStackWorkflowView: View {
                             options.selectCanvasMode(mode, keepingOverlap: overlapWasEdited)
                         }
                         Text(options.canvasMode == .expanded
-                            ? "Combine overlapping fields into a larger image."
+                            ? "Combine overlapping fields into a larger image. Another light replaces the default reference when it cannot connect the panels."
                             : "Align exposures to a reference frame.")
                             .font(.caption).foregroundStyle(.secondary)
                         if options.canvasMode == .expanded {
                             let matchingAvailable = options.supportsMosaicBackgroundMatching
                             let correctionAvailable = matchingAvailable && matchesMosaicBackgrounds
+                            let canShare = canShareMosaicCanvas
+                            Toggle("Put every filter on one canvas", isOn: $sharesMosaicCanvas)
+                                .disabled(!canShare)
+                            Text(canShare
+                                ? "Plan one canvas from every filter's lights, so the outputs have the same size and line up pixel for pixel. Planning reads every light once more."
+                                : calibrationSource == .automatic
+                                    ? "With graded per-light calibration each filter plans its own canvas."
+                                    : "Only one output is planned for this part of the sky.")
+                                .font(.caption).foregroundStyle(.secondary)
                             Toggle("Match panel backgrounds in overlaps", isOn: $matchesMosaicBackgrounds)
                                 .disabled(!matchingAvailable)
                             Text(matchingAvailable
@@ -2212,7 +2409,9 @@ struct ImageStackWorkflowView: View {
                         }
                         Text(referenceImage == nil
                             ? (options.canvasMode == .expanded
-                                ? "Each channel reference anchors its expanding canvas and normalization."
+                                ? (sharesCanvas
+                                    ? "Filters share one expanding canvas. Each channel reference anchors its own normalization."
+                                    : "Each channel reference anchors its expanding canvas and normalization.")
                                 : "Each channel reference sets its stack's grid and normalization. Choose a shared alignment image to put every filter on the same grid.")
                             : "The alignment image supplies bounds and coordinates; each channel light supplies its own brightness and noise scale. The alignment image contributes no pixels unless it is also selected as a light. Use matching mono or color data at the same image scale.")
                             .font(.caption)
@@ -2285,7 +2484,7 @@ struct ImageStackWorkflowView: View {
                                     }
                                 ), format: .number)
                             }
-                            Text("The automatic limit budgets 75% of estimated available memory at 40 bytes per sample. Each pixel uses one sample per channel.")
+                            Text("The automatic limit budgets 75% of estimated available memory at 40 bytes per sample, or 60 when filters share a canvas. Each pixel uses one sample per channel.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         TextField(
@@ -2479,6 +2678,15 @@ struct ImageStackWorkflowView: View {
         splitByFilenameFilter
             && ImageStackGrouping.hasMultipleDetectedFilters(in: selectedFrames)
     }
+
+    // Outputs of one sky field can share a canvas. Without sky grouping the
+    // selected lights are one mosaic, so every filter output can.
+    private var canShareMosaicCanvas: Bool {
+        options.canvasMode == .expanded && calibrationSource != .automatic
+            && ImageStackGrouping.canShareCanvas(stackGroups)
+    }
+
+    private var sharesCanvas: Bool { sharesMosaicCanvas && canShareMosaicCanvas }
 
     private var groupSummary: String {
         stackGroups.map { "\($0.title): \($0.inputs.count)" }.joined(separator: " · ")
@@ -2794,7 +3002,8 @@ struct ImageStackWorkflowView: View {
         outputSelection: StackFilePanels.OutputSelection,
         calibrationsByGroup: [String: ImageStackCalibration]
     ) -> [ImageStackJob] {
-        zip(groups, outputSelection.outputs).map { group, output in
+        let shares = sharesMosaicCanvas && options.canvasMode == .expanded && calibrationSource != .automatic
+        return zip(groups, outputSelection.outputs).map { group, output in
             ImageStackJob(
                 group: group,
                 request: ImageStackRequest(
@@ -2810,7 +3019,8 @@ struct ImageStackWorkflowView: View {
                     choosesReferenceAutomatically: automaticReferenceGroups.contains(group.id),
                     mosaicReference: mosaicReference(for: group, available: group.inputs),
                     inputsArePrestacked: usesPrestackedPanels,
-                    additionalProtectedSources: protectedSources
+                    additionalProtectedSources: protectedSources,
+                    sharedCanvasKey: shares ? group.canvasKey ?? "" : nil
                 )
             )
         }
