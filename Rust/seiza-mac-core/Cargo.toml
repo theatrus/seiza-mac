@@ -10,15 +10,15 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
-seiza-cabi = "=0.73.3"
-seiza = "=0.73.3"
+seiza-cabi = "=0.73.4"
+seiza = "=0.73.4"
 seiza-analysis = { path = "../seiza-analysis" }
 tempfile = "3"
 seiza-download = "=0.16.1"
 seiza-fits.workspace = true
 seiza-image-io.workspace = true
 serde = { version = "1", features = ["derive"] }
-seiza-compose = "=0.23.0"
+seiza-compose = "=0.24.0"
 seiza-stacking.workspace = true
 seiza-stretch = "=0.9.1"
 sha2 = "0.11"
