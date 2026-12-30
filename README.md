@@ -22,7 +22,7 @@ Requires macOS 15 or newer on Apple silicon or Intel. The AI models run on Apple
 - **[Frame analysis](#star-and-tilt-measurement)** — Measure star quality and sensor tilt. Run an HTML analysis report on an open collection to compare frames, noise, and integration depth.
 - **[Plate solving and sky overlays](#plate-solving-and-sky-overlays)** — Solve locally, draw WCS grids and catalog labels, and export WCS. Choose a Gaia DR4 solver catalog and download offline parallax distances in Settings.
 - **[Calibrated stacking and mosaics](#directory-and-live-stacking)** — Build or reuse calibration masters, stack a folder or watch it live, and combine expanded mosaics. Match backgrounds across overlapping panels and optionally correct broad edge gradients.
-- **[Linear image processing](#ai-models)** — Reduce fine grain and broad mottling, sharpen stars and detail with separate controls, and split a starless image, stars, diffraction spikes, and galaxies into aligned FITS files.
+- **[Linear image processing](#ai-models)** — Preview sharpening, star removal, and noise reduction on a selected rectangle. [Save individual layers or a set of aligned FITS files](#save-linear-fits-outputs).
 - **[Color Tools](#color-tools)** — Compose HOO or SHO color, review continuum fits, and extract or restore RGB stars.
 - **[Parallax videos and tours](#parallax-videos-and-tours)** — Build an editable camera tour from aligned starless and stars images. Use offline distances and export H.264 or HEVC video with a supported encoder.
 - **[Image export and Finder integration](#image-export-and-finder-integration)** — Export full-size images and overlays. View FITS and XISF thumbnails and previews in Finder.
@@ -135,23 +135,25 @@ out of the old sandbox folder.
 
 ## AI Models
 
-Open a linear FITS or XISF stack. Seiza downloads the
-recommended models on first use. Installed models process images locally.
+On Apple silicon, open a linear FITS or XISF image and choose **Processing**.
+Seiza downloads each model on first use and runs it locally.
 
 ### Sharpen and Star Removal
 
-In **Processing**, turn on **AI Sharpen** or **AI Star Removal**. Changes
-preview in the viewer alongside your stretch and other adjustments. **Cancel**
-restores the previous view. **Save Changes** applies the full image and saves
-the settings beside the source. Turn a step off to remove it.
+1. Turn on **AI Sharpen**, **AI Star Removal**, or both.
+2. Choose **Selected Rectangle** under **Preview** and drag over the area you
+   want to inspect. Choose **Full Image** to see the result across the field.
+3. With Star Removal on, switch **Output** between **Starless**, **Stars**,
+   **Diffraction Spikes**, and **Galaxies**. Outside the rectangle, you see
+   the image that went into Star Removal.
 
-- **AI Sharpen** measures stars across the image. Drag a preview rectangle to
-  run only the tiles it needs, or choose **Full Image**. Use the model defaults
-  or adjust **Star width** and **Detail width**.
-- **AI Star Removal** uses the same rectangle. Choose **Starless**, **Stars**,
-  **Diffraction Spikes**, or **Galaxies** in **Output** above **Preview**.
-  The image outside the selection shows the input to Star Removal. Choose
-  **Full Image** to inspect the entire split.
+You can [export FITS files](#save-linear-fits-outputs) directly from the preview.
+**Save Changes** applies the settings to the whole image and writes a recipe
+beside the source. **Cancel** restores your previous view.
+
+- **AI Sharpen** measures stars across the field and processes the tiles
+  needed for the selection. Use the model defaults or adjust **Star width**
+  and **Detail width**.
 - Stars and Diffraction Spikes previews skip distant tiles. Starless and
   Galaxies previews also skip them with **Keep galaxies** at 100%. Separating
   galaxies needs the full field to trace connected structures and measure
@@ -160,23 +162,36 @@ the settings beside the source. Turn a step off to remove it.
   removal so the star fit sees a consistent image. Noise reduction applies
   to the selected layer.
 
-**Save Linear AI FITS** writes the current result at full resolution before
-display adjustments. To choose a different output or save several at once,
-click **Save Outputs**. Check any combination of the four Star Removal
-layers, **Sharpened**, and **Denoised** from the enabled steps. The four
-layers are saved before noise reduction. **Denoised** uses the layer chosen
-in **Output**.
-
-Save one file directly or choose a folder for multiple files. **Open Outputs**
-opens just the files you saved. Neither export saves a processing recipe.
-Seiza caches up to 12 full results across launches, with a 4 GiB disk limit.
-
 **Keep halos** and **Keep galaxies** move signal back into the starless image
 as you increase them. The controls start at zero for a full split. With an image
 plate solution, select **Gaia DR4 Solver G≤20** in catalog settings for more
 faint stars and use the installed object catalog for galaxy separation.
 
 See the [model guide](https://seiza.fyi/models) for before-and-after examples.
+
+### Save linear FITS outputs
+
+**Save Linear AI FITS** saves the current result before display adjustments.
+Even with a rectangle selected, the saved FITS covers the whole image.
+
+When more than one output is available, **Save Outputs…** lets you choose
+which files to keep. With **AI Star Removal** on, all four layers start
+checked. Sharpened and denoised files appear when you enable those steps.
+
+<img src="docs/images/processing/linear-fits-outputs.png" width="284" alt="Linear FITS Outputs with all four Star Removal layers selected and the optional Sharpened and Denoised files unchecked">
+
+- **Sharpened** saves the image before star removal.
+- The four Star Removal layers are aligned and saved before noise reduction.
+  Together they reconstruct the image that went into Star Removal.
+- **Denoised** saves the noise-reduced version of the layer selected under
+  **Output**. You can save it without also saving that layer separately.
+
+For a parallax tour, leave only **Starless** and **Stars** checked. Click
+**Choose Folder…** to save the pair in a new folder, then **Open Outputs**
+to view them. With one box checked, **Save…** lets you name the file.
+Exporting leaves the source and any saved recipe untouched.
+
+Seiza caches up to 12 full results across launches, with a 4 GiB disk limit.
 
 ### AI noise reduction
 
