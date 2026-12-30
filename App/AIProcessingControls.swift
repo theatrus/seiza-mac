@@ -236,11 +236,15 @@ struct AIProcessingControls: View {
                         Toggle("Show rectangle outline", isOn: $showOutline)
                     }
                 }
-                if stack.starRemoval != nil {
-                    Text(stack.sharpen != nil && stack.noise != nil
-                         ? "Sharpen and Star Removal use the full image. A preview rectangle applies only to noise reduction."
-                         : "Star Removal uses the full image.")
-                        .font(.caption).foregroundStyle(.secondary)
+                if !fullPreview, let split = stack.starRemoval {
+                    if stack.sharpen != nil {
+                        Text("Sharpen runs on the full image before star removal.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if !stack.layer.independentOfGalaxySplit, (split.galaxies ?? 1) < 1 {
+                        Text("Separating galaxies requires measuring the sky across the full image.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 if model.isPreviewRendering {
                     HStack {
@@ -561,7 +565,9 @@ private struct AIFileStageControls: View {
     }
 
     private var parameters: Binding<AIFileToolSettings> {
-        Binding(get: { current ?? retained ?? AIFileToolSettings(tool: tool) }, set: update)
+        Binding(get: {
+            current ?? retained ?? AIFileToolSettings(tool: tool, galaxies: tool == .starless ? 0 : nil)
+        }, set: update)
     }
 
     private var enabled: Binding<Bool> {
@@ -591,7 +597,12 @@ private struct AIFileStageControls: View {
                             ForEach(current.layers, id: \.self) { Text($0.title).tag($0) }
                         }
                         amount("Keep halos", parameters.halos, fallback: 0)
-                        amount("Keep galaxies", parameters.galaxies, fallback: 0)
+                        // Older recipes omit this value and use the x74 model default.
+                        amount("Keep galaxies", parameters.galaxies, fallback: 1)
+                        if stack?.layer == .galaxies, (current.galaxies ?? 1) == 1 {
+                            Text("Lower Keep galaxies to see the Galaxies layer.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     } else {
                         Toggle("Use model defaults", isOn: defaults)
                         if !defaults.wrappedValue {

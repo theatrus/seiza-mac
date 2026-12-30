@@ -3759,7 +3759,7 @@ final class AIFileToolTests: XCTestCase {
         XCTAssertTrue(stack.supportsRegion)
         stack.starRemoval = AIFileToolSettings(tool: .starless, halos: 0.2, galaxies: 0.9)
         stack.layer = .galaxies
-        XCTAssertFalse(stack.supportsRegion)
+        XCTAssertTrue(stack.supportsRegion)
         recipe.ai = stack
         recipe.previewRegion = AIRegion(x: 45, y: 30, width: 60, height: 55)
         let data = try JSONEncoder().encode(ProcessingRecipe(recipe))
@@ -3787,6 +3787,32 @@ final class AIFileToolTests: XCTestCase {
         let value = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(preview.utf8)) as? [String: Any])
         XCTAssertEqual(value["region"] as? [String: Int], ["x": 3, "y": 6, "width": 99, "height": 100])
         XCTAssertEqual(try sharpen.request(output: output), "{}")
+    }
+
+    func testStarRemovalRegionIsTransientAndUsesOnlyTheRequiredStages() throws {
+        let region = AIRegion(x: 13, y: 47, width: 55, height: 29)
+        let split = AIFileToolSettings(tool: .starless, halos: 0.25, galaxies: 0.2)
+        let output = try AIFileResult(layers: split.layers)
+        for layer in split.layers {
+            var stack = AIProcessingStack(starRemoval: split, layer: layer)
+            XCTAssertTrue(stack.supportsRegion)
+            let preview = try XCTUnwrap(stack.fileStages(region: region).first)
+            let json = try preview.settings.request(output: output, region: preview.region)
+            let request = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+            XCTAssertEqual(request["region"] as? [String: Int], ["x": 13, "y": 47, "width": 55, "height": 29])
+            let kept = try XCTUnwrap(request["kept"] as? [String: Double])
+            XCTAssertEqual(kept["galaxies"], layer == .stars || layer == .spikes ? 1 : 0.2)
+            XCTAssertEqual(kept["halos"], 0.25)
+
+            stack.sharpen = AIFileToolSettings(tool: .sharpen)
+            let stages = stack.fileStages(region: region)
+            XCTAssertEqual(stages.map { $0.settings.tool }, [.sharpen, .starless])
+            XCTAssertEqual(stages.map { $0.region }, [nil, region])
+            let full = try XCTUnwrap(stack.fileStages(region: nil).last)
+            XCTAssertEqual(full.settings, split)
+            XCTAssertNil(full.region)
+            XCTAssertFalse(try full.settings.request(output: output, region: full.region).contains("region"))
+        }
     }
 
     func testAIStagesUndoAndRedoTogether() {

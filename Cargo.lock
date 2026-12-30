@@ -2640,7 +2640,7 @@ dependencies = [
 [[package]]
 name = "seiza"
 version = "0.74.0"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 dependencies = [
  "bytes",
  "directories",
@@ -2687,7 +2687,7 @@ dependencies = [
 [[package]]
 name = "seiza-analysis"
 version = "0.38.0"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 dependencies = [
  "chrono",
  "rayon",
@@ -2707,7 +2707,7 @@ dependencies = [
 [[package]]
 name = "seiza-background"
 version = "0.6.0"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 dependencies = [
  "csv",
  "directories",
@@ -2731,7 +2731,7 @@ dependencies = [
 [[package]]
 name = "seiza-cabi"
 version = "0.74.0"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 dependencies = [
  "cbindgen",
  "image",
@@ -2761,7 +2761,7 @@ dependencies = [
 [[package]]
 name = "seiza-calibration"
 version = "0.14.0"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 dependencies = [
  "chrono",
  "nalgebra",
@@ -2778,7 +2778,7 @@ dependencies = [
 [[package]]
 name = "seiza-compose"
 version = "0.25.0"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 dependencies = [
  "bytemuck",
  "half",
@@ -2797,12 +2797,12 @@ dependencies = [
 [[package]]
 name = "seiza-core"
 version = "0.3.0"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 
 [[package]]
 name = "seiza-deconvolution"
 version = "0.4.0"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 dependencies = [
  "multiversion",
  "rayon",
@@ -2815,7 +2815,7 @@ dependencies = [
 [[package]]
 name = "seiza-download"
 version = "0.16.1"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 dependencies = [
  "async-compression",
  "directories",
@@ -2837,7 +2837,7 @@ dependencies = [
 [[package]]
 name = "seiza-draw"
 version = "0.1.1"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 dependencies = [
  "ab_glyph",
  "image",
@@ -2846,7 +2846,7 @@ dependencies = [
 [[package]]
 name = "seiza-fits"
 version = "0.15.1"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 dependencies = [
  "flate2",
  "memmap2",
@@ -2860,7 +2860,7 @@ dependencies = [
 [[package]]
 name = "seiza-image-io"
 version = "0.20.0"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 dependencies = [
  "chrono",
  "image",
@@ -2876,7 +2876,7 @@ dependencies = [
 [[package]]
 name = "seiza-imgproc"
 version = "0.3.2"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 dependencies = [
  "rayon",
 ]
@@ -2904,7 +2904,7 @@ dependencies = [
 [[package]]
 name = "seiza-model"
 version = "0.35.0"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 dependencies = [
  "directories",
  "half",
@@ -2930,7 +2930,7 @@ dependencies = [
 [[package]]
 name = "seiza-parallax"
 version = "0.46.0"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 dependencies = [
  "ab_glyph",
  "image",
@@ -2948,7 +2948,7 @@ dependencies = [
 [[package]]
 name = "seiza-pipeline"
 version = "0.33.0"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 dependencies = [
  "rayon",
  "seiza-calibration",
@@ -2966,7 +2966,7 @@ dependencies = [
 [[package]]
 name = "seiza-satellites"
 version = "0.30.3"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 dependencies = [
  "directories",
  "fs2",
@@ -2983,7 +2983,7 @@ dependencies = [
 [[package]]
 name = "seiza-sources"
 version = "0.6.0"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 dependencies = [
  "flate2",
  "futures-util",
@@ -2996,7 +2996,7 @@ dependencies = [
 [[package]]
 name = "seiza-stacking"
 version = "0.89.0"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 dependencies = [
  "bytemuck",
  "fs2",
@@ -3034,7 +3034,7 @@ dependencies = [
 [[package]]
 name = "seiza-stars"
 version = "0.8.0"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 dependencies = [
  "nalgebra",
  "rayon",
@@ -3045,7 +3045,7 @@ dependencies = [
 [[package]]
 name = "seiza-stats"
 version = "0.1.3"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 dependencies = [
  "bytemuck",
 ]
@@ -3053,7 +3053,7 @@ dependencies = [
 [[package]]
 name = "seiza-stretch"
 version = "0.9.1"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 dependencies = [
  "rayon",
  "seiza-stats",
@@ -3064,7 +3064,7 @@ dependencies = [
 [[package]]
 name = "seiza-xisf"
 version = "0.16.0"
-source = "git+https://github.com/theatrus/seiza?rev=098681ead0e72bcd07dbefa4d4c7314b883bdd88#098681ead0e72bcd07dbefa4d4c7314b883bdd88"
+source = "git+https://github.com/theatrus/seiza?rev=056bf38b79008ba2054088bf3f8276d81840f769#056bf38b79008ba2054088bf3f8276d81840f769"
 dependencies = [
  "flate2",
  "lz4_flex",

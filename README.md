@@ -148,12 +148,17 @@ the settings beside the source. Turn a step off to remove it.
 - **AI Sharpen** measures stars across the image. Drag a preview rectangle to
   run only the tiles it needs, or choose **Full Image**. Use the model defaults
   or adjust **Star width** and **Detail width**.
-- **AI Star Removal** separates the full image. Choose **Starless**, **Stars**,
-  **Diffraction Spikes**, or **Galaxies** in **Layer** to view each result.
-  Switching layers reuses the split.
-- With multiple steps enabled, Seiza sharpens first, separates stars next,
-  then reduces noise on the selected layer. With Star Removal enabled, Sharpen
-  uses the whole field and the preview rectangle applies only to noise reduction.
+- **AI Star Removal** uses the same rectangle. Choose **Starless**, **Stars**,
+  **Diffraction Spikes**, or **Galaxies** in **Layer**. The image outside
+  the selection shows the input to Star Removal. Choose **Full Image** to
+  inspect the entire split.
+- Stars and Diffraction Spikes previews skip distant tiles. Starless and
+  Galaxies previews also skip them with **Keep galaxies** at 100%. Separating
+  galaxies needs the full field to trace connected structures and measure
+  the sky around them.
+- With multiple steps enabled, Seiza sharpens the whole field before star
+  removal so the star fit sees a consistent image. Noise reduction applies
+  to the selected layer.
 
 **Save Linear AI FITS** writes a full-resolution copy of the selected result
 before display adjustments. **Save FITS Layer Set** saves the four aligned

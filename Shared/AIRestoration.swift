@@ -27,8 +27,25 @@ struct AIProcessingStack: Equatable {
     var starRemoval: AIFileToolSettings?
     var layer: AIFileLayer = .starless
 
-    // A regional sharpen must never become the input to a global star split.
-    var supportsRegion: Bool { noise != nil || (sharpen != nil && starRemoval == nil) }
+    var supportsRegion: Bool { enabled != nil }
+
+    func fileStages(region: AIRegion?) -> [(settings: AIFileToolSettings, region: AIRegion?)] {
+        var stages: [(AIFileToolSettings, AIRegion?)] = []
+        if let sharpen {
+            // The star fit must see consistent inputs across the entire field.
+            stages.append((sharpen, starRemoval == nil ? region : nil))
+        }
+        if var split = starRemoval {
+            // Stars and spikes are independent of galaxy retention. Only a
+            // transient preview of those layers can skip galaxy separation.
+            if region != nil && layer.independentOfGalaxySplit {
+                split.galaxies = 1
+            }
+            stages.append((split, region))
+        }
+        return stages
+    }
+
     var enabled: Self? { noise == nil && sharpen == nil && starRemoval == nil ? nil : self }
     var outputName: String {
         if noise != nil { return "denoised.fits" }
@@ -104,6 +121,7 @@ enum AIFileTool: String, CaseIterable, Codable, Sendable {
 enum AIFileLayer: String, Codable, Sendable {
     case starless, stars, spikes, galaxies, sharpened
 
+    var independentOfGalaxySplit: Bool { self == .stars || self == .spikes }
     var title: String { self == .spikes ? "Diffraction Spikes" : rawValue.capitalized }
     var filename: String { (self == .spikes ? "diffraction-spikes" : rawValue) + ".fits" }
 }
@@ -146,7 +164,7 @@ struct AIFileToolSettings: Equatable, Codable, Sendable {
 
     func request(output: AIFileResult, region: AIRegion? = nil, starData: String? = nil, objects: String? = nil) throws -> String {
         try validate()
-        let fields: [String: Any]
+        var fields: [String: Any]
         switch tool {
         case .starless:
             var kept: [String: Double] = [:]
@@ -161,11 +179,10 @@ struct AIFileToolSettings: Equatable, Codable, Sendable {
             var widths: [String: Double] = [:]
             widths["stars"] = stars
             widths["rest"] = detail
-            var request: [String: Any] = widths
-            if let region {
-                request["region"] = ["x": region.x, "y": region.y, "width": region.width, "height": region.height]
-            }
-            fields = request
+            fields = widths
+        }
+        if let region {
+            fields["region"] = ["x": region.x, "y": region.y, "width": region.width, "height": region.height]
         }
         return String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self)
     }
@@ -429,10 +446,10 @@ final class AIRestoration {
         var url = source
         var result: AIFileResult?
         var notes: [String] = []
-        for stage in [settings.sharpen, settings.starRemoval].compactMap({ $0 }) {
+        for (stage, stageRegion) in settings.fileStages(region: region) {
             let (output, messages) = try withExtendedLifetime(result) {
                 try processFile(url, settings: stage, catalogDirectory: catalog,
-                                region: settings.starRemoval == nil ? region : nil, cancel: signal)
+                                region: stageRegion, layer: settings.layer, cancel: signal)
             }
             notes += messages
             result = output
@@ -447,7 +464,7 @@ final class AIRestoration {
     // model or recopy the whole layer set. Retain one working set per stage.
     private struct WorkingKey: Equatable {
         let source: FileStamp
-        let settings: AIFileToolSettings
+        var settings: AIFileToolSettings
         let region: AIRegion?
         let card: String
         let files: [FileStamp]
@@ -455,8 +472,8 @@ final class AIRestoration {
     }
     private var working: [AIFileTool: (WorkingKey, AIFileResult, [String])] = [:]
 
-    func processFile(_ source: URL, settings: AIFileToolSettings, catalogDirectory: URL?,
-                     region: AIRegion? = nil, cancel: AICancellation) throws -> (AIFileResult, [String]) {
+    private func processFile(_ source: URL, settings: AIFileToolSettings, catalogDirectory: URL?,
+                             region: AIRegion?, layer: AIFileLayer, cancel: AICancellation) throws -> (AIFileResult, [String]) {
         guard Self.supported else { throw SeizaCoreError.message("AI image processing requires Apple silicon.") }
         let tool = settings.tool
         let catalog = try (tool == .starless ? catalogDirectory : nil).map {
@@ -489,9 +506,17 @@ final class AIRestoration {
             }
             let identity = try WorkingKey(source: stamp, settings: settings, region: region, card: selected.cardSha256,
                                           files: modelFiles(), dependencies: inputs)
-            if let (key, result, notes) = working[tool], key == identity {
-                try cancel.check()
-                return (result, notes)
+            if let (key, result, notes) = working[tool] {
+                var requested = identity
+                if tool == .starless, region != nil, layer.independentOfGalaxySplit {
+                    // A split already computed for Starless or Galaxies also
+                    // contains the exact stars and spikes for this rectangle.
+                    requested.settings.galaxies = key.settings.galaxies
+                }
+                if key == requested {
+                    try cancel.check()
+                    return (result, notes)
+                }
             }
             var openOptions = ["library": runtime.path]
             openOptions["backend"] = settings.backend
