@@ -6,7 +6,7 @@ struct FITSStretchControlsView: View {
     @Binding var selectedStageIndex: Int
     @Binding var background: FITSBackgroundConfiguration?
     @Binding var deconvolution: FITSDeconvolutionConfiguration?
-    @Binding var ai: AIProcessing?
+    @Binding var ai: AIProcessingStack?
     @Binding var region: AIRegion?
     @Binding var fullPreview: Bool
     @Binding var showOutline: Bool
@@ -18,13 +18,13 @@ struct FITSStretchControlsView: View {
     let preview: (
         FITSStretchStack,
         FITSBackgroundConfiguration?,
-        FITSDeconvolutionConfiguration?, AIProcessing?, AIRegion?
+        FITSDeconvolutionConfiguration?, AIProcessingStack?, AIRegion?
     ) -> Void
     let clearPreview: () -> Void
     let save: (
         FITSStretchStack,
         FITSBackgroundConfiguration?,
-        FITSDeconvolutionConfiguration?, AIProcessing?
+        FITSDeconvolutionConfiguration?, AIProcessingStack?
     ) async throws -> Void
     let cancel: () -> Void
 
@@ -62,9 +62,8 @@ struct FITSStretchControlsView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    AIProcessingControls(model: model, settings: $ai, region: $region,
+                    AIProcessingControls(model: model, stack: $ai, region: $region,
                                          fullPreview: $fullPreview, showOutline: $showOutline)
-                    AIFileToolControls(source: model.url)
                     Divider()
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {

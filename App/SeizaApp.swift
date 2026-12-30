@@ -6,6 +6,10 @@ import UniformTypeIdentifiers
 struct SeizaApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
+    init() {
+        AIRestoration.shared.resolveCatalog = CatalogAccess.resolve
+    }
+
     var body: some Scene {
         WindowGroup("Seiza Desktop") {
             WelcomeView(

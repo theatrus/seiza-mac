@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct AIProcessing: Codable, Equatable {
@@ -15,6 +16,92 @@ struct AIProcessing: Codable, Equatable {
               tile.map({ $0 > 0 }) ?? true, deviceId.map({ $0 >= 0 }) ?? true,
               model.map({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("/") && !$0.contains("\\") }) ?? true
         else { throw SeizaCoreError.message("Invalid noise model or reduction settings.") }
+    }
+}
+
+/// Stages run in this order so star measurements see the original field.
+/// The selected output is independent of the inference/cache key.
+struct AIProcessingStack: Equatable {
+    var noise: AIProcessing?
+    var sharpen: AIFileToolSettings?
+    var starRemoval: AIFileToolSettings?
+    var layer: AIFileLayer = .starless
+
+    var supportsRegion: Bool { enabled != nil }
+
+    func fileStages(region: AIRegion?) -> [(settings: AIFileToolSettings, region: AIRegion?)] {
+        var stages: [(AIFileToolSettings, AIRegion?)] = []
+        if let sharpen {
+            // The star fit must see consistent inputs across the entire field.
+            stages.append((sharpen, starRemoval == nil ? region : nil))
+        }
+        if var split = starRemoval {
+            // Stars and spikes are independent of galaxy retention. Only a
+            // transient preview of those layers can skip galaxy separation.
+            if region != nil && layer.independentOfGalaxySplit {
+                split.galaxies = 1
+            }
+            stages.append((split, region))
+        }
+        return stages
+    }
+
+    var enabled: Self? { noise == nil && sharpen == nil && starRemoval == nil ? nil : self }
+    var output: AIFileLayer {
+        if noise != nil { return .denoised }
+        return starRemoval == nil ? .sharpened : layer
+    }
+
+    var availableOutputs: [AIFileLayer] {
+        var outputs = sharpen?.layers ?? []
+        outputs += starRemoval?.layers ?? []
+        if noise != nil { outputs.append(.denoised) }
+        return outputs
+    }
+
+    /// Pick the shortest pipeline that produces all requested full-size files.
+    /// Denoising uses the layer being viewed, even if it isn't exported separately.
+    func exporting(_ outputs: Set<AIFileLayer>) throws -> Self {
+        guard !outputs.isEmpty, outputs.isSubset(of: availableOutputs) else {
+            throw SeizaCoreError.message("Choose an available FITS output.")
+        }
+        var request = self
+        if !outputs.contains(.denoised) {
+            request.noise = nil
+            if let selected = starRemoval?.layers.first(where: outputs.contains) {
+                request.layer = selected
+            } else {
+                request.starRemoval = nil
+                request.layer = .starless
+            }
+        }
+        try request.validate()
+        return request
+    }
+
+    func validate() throws {
+        try noise?.validate()
+        guard sharpen.map({ $0.tool == .sharpen }) ?? true,
+              starRemoval.map({ $0.tool == .starless && $0.layers.contains(layer) }) ?? (layer == .starless)
+        else { throw SeizaCoreError.message("Invalid AI processing stage or layer.") }
+        try sharpen?.validate()
+        try starRemoval?.validate()
+    }
+}
+
+/// Retain the working files while rendering or exporting, even after cache eviction.
+struct AIPreparedImage {
+    let url: URL
+    let results: [AIFileTool: AIFileResult]
+    let denoised: AILinearFile?
+    let notes: [String]
+
+    func url(for output: AIFileLayer) throws -> URL {
+        if output == .denoised, let denoised { return denoised.url }
+        guard let result = results.values.first(where: { $0.layers.contains(output) }) else {
+            throw SeizaCoreError.message("The \(output.title) output is unavailable.")
+        }
+        return result.url(for: output)
     }
 }
 
@@ -59,17 +146,17 @@ final class AILinearFile: Sendable {
     deinit { try? FileManager.default.removeItem(at: url) }
 }
 
-enum AIFileTool: String, CaseIterable, Sendable {
+enum AIFileTool: String, CaseIterable, Codable, Sendable {
     case sharpen, starless
 
     var title: String { self == .sharpen ? "Sharpen" : "Star Removal" }
-    var suffix: String { self == .sharpen ? "sharpened" : "starless" }
     var modelName: String { self == .sharpen ? "sharpen-v1-s102" : "starless-v1-x74" }
 }
 
-enum AIFileLayer: String, Sendable {
-    case starless, stars, spikes, galaxies, sharpened
+enum AIFileLayer: String, Codable, Sendable {
+    case starless, stars, spikes, galaxies, sharpened, denoised
 
+    var independentOfGalaxySplit: Bool { self == .stars || self == .spikes }
     var title: String { self == .spikes ? "Diffraction Spikes" : rawValue.capitalized }
     var filename: String { (self == .spikes ? "diffraction-spikes" : rawValue) + ".fits" }
 }
@@ -90,7 +177,7 @@ final class AIFileResult: Sendable {
     deinit { try? FileManager.default.removeItem(at: folder) }
 }
 
-struct AIFileToolSettings: Equatable, Sendable {
+struct AIFileToolSettings: Equatable, Codable, Sendable {
     let tool: AIFileTool
     var backend: String? = nil
     var halos: Double? = nil
@@ -103,13 +190,18 @@ struct AIFileToolSettings: Equatable, Sendable {
         return [.starless, .stars, .spikes, .galaxies]
     }
 
-    func request(output: AIFileResult, starData: String? = nil, objects: String? = nil) throws -> String {
-        let fields: [String: Any]
+    func validate() throws {
+        guard backend == nil || backend == "cpu",
+              [halos, galaxies].allSatisfy({ $0.map { (0...1).contains($0) } ?? true }),
+              [stars, detail].allSatisfy({ $0.map { $0 > 0 && $0 <= 1 } ?? true })
+        else { throw SeizaCoreError.message("Invalid AI device, retention, or sharpening width.") }
+    }
+
+    func request(output: AIFileResult, region: AIRegion? = nil, starData: String? = nil, objects: String? = nil) throws -> String {
+        try validate()
+        var fields: [String: Any]
         switch tool {
         case .starless:
-            guard [halos, galaxies].allSatisfy({ $0.map { (0...1).contains($0) } ?? true }) else {
-                throw SeizaCoreError.message("Halo and galaxy retention must be between 0% and 100%.")
-            }
             var kept: [String: Double] = [:]
             kept["halos"] = halos
             kept["galaxies"] = galaxies
@@ -119,19 +211,124 @@ struct AIFileToolSettings: Equatable, Sendable {
             sources["objects"] = objects
             fields = ["outputs": paths, "kept": kept, "sources": sources]
         case .sharpen:
-            guard [stars, detail].allSatisfy({ $0.map { $0 > 0 && $0 <= 1 } ?? true }) else {
-                throw SeizaCoreError.message("Sharpening widths must be greater than 0% and at most 100%.")
-            }
             var widths: [String: Double] = [:]
             widths["stars"] = stars
             widths["rest"] = detail
             fields = widths
         }
+        if let region {
+            fields["region"] = ["x": region.x, "y": region.y, "width": region.width, "height": region.height]
+        }
         return String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self)
     }
 }
 
+/// AIRestoration serializes access. Cache entries and open documents have
+/// independent lifetimes, even when several windows share the same result.
+struct AIFileResultCache {
+    let root: URL
+    var budget: UInt64 = 4 << 30
+    var capacity = 12
+    private let fm = FileManager.default
+
+    private struct Manifest: Codable {
+        var digests: [String: String] = [:]
+        let notes: [String]
+    }
+
+    static func digest(_ url: URL, cancel: AICancellation) throws -> String {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var hash = SHA256()
+        while let bytes = try file.read(upToCount: 1 << 20), !bytes.isEmpty {
+            try cancel.check()
+            hash.update(data: bytes)
+        }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func key(sourceDigest: String, fileExtension: String, settings: AIFileToolSettings,
+                    card: String, version: String, backend: String, tile: Int, dependencies: Data) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let fields = ["v1", sourceDigest, fileExtension.lowercased(), settings.tool.modelName,
+                      try encoder.encode(settings).base64EncodedString(), card, version, backend, String(tile),
+                      dependencies.base64EncodedString()]
+        return SHA256.hash(data: try encoder.encode(fields)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func read(_ key: String, layers: [AIFileLayer], cancel: AICancellation) throws -> (AIFileResult, [String])? {
+        let entry = root.appendingPathComponent(key)
+        do {
+            let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: entry.appendingPathComponent("manifest.json")))
+            let output = try AIFileResult(layers: layers)
+            for layer in layers {
+                try cancel.check()
+                let copy = output.url(for: layer)
+                try fm.copyItem(at: entry.appendingPathComponent(layer.filename), to: copy)
+                guard try Self.digest(copy, cancel: cancel) == manifest.digests[layer.filename] else { return nil }
+            }
+            try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: entry.path)
+            return (output, manifest.notes)
+        } catch {
+            try cancel.check()
+            return nil
+        }
+    }
+
+    func store(_ key: String, output: AIFileResult, notes: [String], cancel: AICancellation) throws {
+        let staging = root.appendingPathComponent(".pending-\(UUID())", isDirectory: true)
+        do {
+            guard try bytes(in: output.folder) <= budget else { return }
+            try fm.createDirectory(at: staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            defer { try? fm.removeItem(at: staging) }
+            var manifest = Manifest(notes: notes)
+            for layer in output.layers {
+                try cancel.check()
+                let copy = staging.appendingPathComponent(layer.filename)
+                try fm.copyItem(at: output.url(for: layer), to: copy)
+                manifest.digests[layer.filename] = try Self.digest(copy, cancel: cancel)
+            }
+            try JSONEncoder().encode(manifest).write(to: staging.appendingPathComponent("manifest.json"))
+            try cancel.check()
+            let entry = root.appendingPathComponent(key)
+            try? fm.removeItem(at: entry)
+            try fm.moveItem(at: staging, to: entry)
+            try trim()
+        } catch {
+            // A full or unavailable cache must not discard a completed run.
+            try cancel.check()
+        }
+    }
+
+    private func bytes(in folder: URL) throws -> UInt64 {
+        let files = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])
+        return try files.reduce(0) { try $0 + UInt64($1.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) }
+    }
+
+    private func trim() throws {
+        let entries = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey])
+        func modified(_ entry: URL) -> Date {
+            (try? entry.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        }
+        var remaining = budget
+        var slots = capacity
+        for entry in entries.sorted(by: { modified($0) > modified($1) }) {
+            let name = entry.lastPathComponent
+            if name.hasPrefix(".pending-"), modified(entry).timeIntervalSinceNow < -86400 {
+                try? fm.removeItem(at: entry)
+            }
+            guard name.count == 64, name.allSatisfy(\.isHexDigit) else { continue }
+            let size = try bytes(in: entry)
+            if slots == 0 || size > remaining { try? fm.removeItem(at: entry) }
+            else { remaining -= size; slots -= 1 }
+        }
+    }
+}
+
 final class AIRestoration {
+    private let fileCache = AIFileResultCache(root: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Seiza/FileResults", isDirectory: true))
     static let shared = AIRestoration()
     static var supported: Bool {
         #if arch(arm64)
@@ -150,7 +347,7 @@ final class AIRestoration {
         let latest: Latest
     }
     private struct BlendReport: Decodable { let backend: String }
-    private struct FileStamp: Equatable {
+    private struct FileStamp: Equatable, Encodable {
         let path: String
         let inode, device, bytes: UInt64
         let modified: Date
@@ -270,15 +467,51 @@ final class AIRestoration {
         return try installed.first { $0.name == requested } ?? download(requested, progress: progress)
     }
 
-    func processFile(_ source: URL, settings: AIFileToolSettings, catalogDirectory: URL?,
-                     cancel: AICancellation) throws -> (AIFileResult, [String]) {
+    // Configured by the desktop app. Extensions have no catalog bookmark.
+    var resolveCatalog: () -> URL? = { nil }
+
+    func prepareStack(_ source: URL, settings: AIProcessingStack, region: AIRegion? = nil,
+                      cancel: AICancellation? = nil) throws -> AIPreparedImage {
+        try settings.validate()
+        let signal = cancel ?? AICancellation()
+        try signal.check()
+        let catalog = settings.starRemoval == nil ? nil : resolveCatalog()
+        let accessing = catalog?.startAccessingSecurityScopedResource() ?? false
+        defer { if accessing { catalog?.stopAccessingSecurityScopedResource() } }
+        var url = source
+        var results: [AIFileTool: AIFileResult] = [:]
+        var notes: [String] = []
+        for (stage, stageRegion) in settings.fileStages(region: region) {
+            let (output, messages) = try processFile(url, settings: stage, catalogDirectory: catalog,
+                                                     region: stageRegion, layer: settings.layer, cancel: signal)
+            notes += messages
+            results[stage.tool] = output
+            url = output.url(for: stage.tool == .sharpen ? .sharpened : settings.layer)
+        }
+        let denoised = try settings.noise.map { try prepare(url, settings: $0, region: region, cancel: signal) }
+        try signal.check()
+        return AIPreparedImage(url: denoised?.url ?? url, results: results, denoised: denoised, notes: notes)
+    }
+
+    // A stretch drag, preview refinement or layer switch must not reopen a
+    // model or recopy the whole layer set. Retain one working set per stage.
+    private struct WorkingKey: Equatable {
+        let source: FileStamp
+        var settings: AIFileToolSettings
+        let region: AIRegion?
+        let card: String
+        let files: [FileStamp]
+        let dependencies: Data
+    }
+    private var working: [AIFileTool: (WorkingKey, AIFileResult, [String])] = [:]
+
+    private func processFile(_ source: URL, settings: AIFileToolSettings, catalogDirectory: URL?,
+                             region: AIRegion?, layer: AIFileLayer, cancel: AICancellation) throws -> (AIFileResult, [String]) {
         guard Self.supported else { throw SeizaCoreError.message("AI image processing requires Apple silicon.") }
-        let output = try AIFileResult(layers: settings.layers)
         let tool = settings.tool
         let catalog = try (tool == .starless ? catalogDirectory : nil).map {
             try SeizaCore.catalogStatus(catalogDirectory: $0)
         }
-        let request = try settings.request(output: output, starData: catalog?.starCatalog.path, objects: catalog?.objects.path)
         return try lock.withLock {
             try cancel.check()
             let stamp = try FileStamp(source)
@@ -286,7 +519,39 @@ final class AIRestoration {
                 ?? download(tool.modelName, progress: cancel)
             try cancel.check()
             guard selected.task == tool.rawValue else { throw SeizaCoreError.message("The installed model has the wrong task.") }
-            var openOptions = ["library": try runtimeLibrary().path]
+            let runtime = try runtimeLibrary()
+            let starData = catalog?.starCatalog.available == true ? catalog?.starCatalog.path : nil
+            let objects = catalog?.objects.available == true ? catalog?.objects.path : nil
+            func dependencies() throws -> Data {
+                let paths: [String?] = [runtime.path, starData, objects]
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = .sortedKeys
+                return try encoder.encode(paths.map { path in
+                    try path.map { try FileStamp(URL(fileURLWithPath: $0)) }
+                })
+            }
+            let inputs = try dependencies()
+            let folder = URL(fileURLWithPath: selected.path)
+            func modelFiles() throws -> [FileStamp] {
+                try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                    .filter { ["onnx", "json"].contains($0.pathExtension) }
+                    .sorted { $0.path < $1.path }.map(FileStamp.init)
+            }
+            let identity = try WorkingKey(source: stamp, settings: settings, region: region, card: selected.cardSha256,
+                                          files: modelFiles(), dependencies: inputs)
+            if let (key, result, notes) = working[tool] {
+                var requested = identity
+                if tool == .starless, region != nil, layer.independentOfGalaxySplit {
+                    // A split already computed for Starless or Galaxies also
+                    // contains the exact stars and spikes for this rectangle.
+                    requested.settings.galaxies = key.settings.galaxies
+                }
+                if key == requested {
+                    try cancel.check()
+                    return (result, notes)
+                }
+            }
+            var openOptions = ["library": runtime.path]
             openOptions["backend"] = settings.backend
             let options = String(decoding: try JSONEncoder().encode(openOptions), as: UTF8.self)
             var error: UnsafeMutablePointer<CChar>?
@@ -301,6 +566,37 @@ final class AIRestoration {
                 else { seiza_sharpen_model_free(handle) }
             }
             try cancel.check()
+            let provider = tool == .starless
+                ? seiza_starless_model_backend(handle, &error) : seiza_sharpen_model_backend(handle, &error)
+            guard let provider else { throw failure(error) }
+            defer { seiza_string_free(provider) }
+            let tile = tool == .starless ? seiza_starless_model_tile(handle) : seiza_sharpen_model_tile(handle)
+            func checkInputs() throws {
+                try cancel.check()
+                guard try stamp == FileStamp(source), try inputs == dependencies(), try identity.files == modelFiles() else {
+                    throw SeizaCoreError.message("The source, catalog or runtime changed during processing. Try again.")
+                }
+            }
+            // Rectangle previews are transient and never enter the full-image disk cache.
+            let key: String?
+            if region == nil {
+                cancel.report("Checking cached FITS files…")
+                key = try AIFileResultCache.key(sourceDigest: AIFileResultCache.digest(source, cancel: cancel),
+                    fileExtension: source.pathExtension, settings: settings, card: selected.cardSha256,
+                    version: String(cString: seiza_model_output_version()), backend: String(cString: provider),
+                    tile: tile, dependencies: inputs)
+            } else {
+                key = nil
+            }
+            if let key, let cached = try fileCache.read(key, layers: settings.layers, cancel: cancel) {
+                try checkInputs()
+                cancel.report("Using cached FITS files.")
+                working[tool] = (identity, cached.0, cached.1)
+                return cached
+            }
+            let output = try AIFileResult(layers: settings.layers)
+            let request = try settings.request(output: output, region: region, starData: starData, objects: objects)
+            try checkInputs()
             let context = Unmanaged.passUnretained(cancel).toOpaque()
             let progress: SeizaModelProgressCallback = { channel, channels, tile, tiles, context in
                 guard let context else { return }
@@ -319,10 +615,12 @@ final class AIRestoration {
                         progress, cancel.signal, context, errorOut)
                 }
             }
-            try cancel.check()
-            guard try stamp == FileStamp(source) else {
-                throw SeizaCoreError.message("The source changed during processing. Generate a new preview.")
+            try checkInputs()
+            if let key {
+                try fileCache.store(key, output: output, notes: report.notes ?? [], cancel: cancel)
             }
+            try checkInputs()
+            working[tool] = (identity, output, report.notes ?? [])
             return (output, report.notes ?? [])
         }
     }

@@ -4,6 +4,7 @@ import Foundation
 struct RenderedImage {
     let image: CGImage
     let metadata: ImageMetadata
+    var aiNotes: [String] = []
 }
 
 struct CatalogComponentStatus: Decodable, Equatable {
@@ -915,7 +916,7 @@ struct FITSImageProcessingConfiguration: Equatable, Codable {
     let stretchStack: FITSStretchStack
     let backgroundConfiguration: FITSBackgroundConfiguration?
     let deconvolution: FITSDeconvolutionConfiguration?
-    var ai: AIProcessing?
+    var ai: AIProcessingStack?
     var previewRegion: AIRegion?
     let interactivePreview: Bool
 
@@ -925,7 +926,7 @@ struct FITSImageProcessingConfiguration: Equatable, Codable {
         stretchStack: FITSStretchStack,
         extractsBackground: Bool,
         deconvolution: FITSDeconvolutionConfiguration? = nil,
-        ai: AIProcessing? = nil,
+        ai: AIProcessingStack? = nil,
         interactivePreview: Bool = false
     ) {
         self.stretchStack = stretchStack
@@ -939,7 +940,7 @@ struct FITSImageProcessingConfiguration: Equatable, Codable {
         stretchStack: FITSStretchStack,
         backgroundConfiguration: FITSBackgroundConfiguration?,
         deconvolution: FITSDeconvolutionConfiguration? = nil,
-        ai: AIProcessing? = nil,
+        ai: AIProcessingStack? = nil,
         interactivePreview: Bool = false
     ) {
         self.stretchStack = stretchStack
@@ -965,6 +966,7 @@ struct FITSImageProcessingConfiguration: Equatable, Codable {
     private enum CodingKeys: String, CodingKey {
         case stretch
         case ai = "aiNoiseReduction"
+        case aiSharpen, aiStarRemoval, aiLayer
         case background
         case deconvolution
         case interactivePreview = "interactive_preview"
@@ -972,7 +974,12 @@ struct FITSImageProcessingConfiguration: Equatable, Codable {
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encodeIfPresent(ai, forKey: .ai)
+        try container.encodeIfPresent(ai?.noise, forKey: .ai)
+        try container.encodeIfPresent(ai?.sharpen, forKey: .aiSharpen)
+        try container.encodeIfPresent(ai?.starRemoval, forKey: .aiStarRemoval)
+        if let ai, ai.layer != .starless {
+            try container.encode(ai.layer, forKey: .aiLayer)
+        }
         try container.encode(stretchStack.stages, forKey: .stretch)
         if let backgroundConfiguration {
             try container.encode(backgroundConfiguration, forKey: .background)
@@ -998,6 +1005,13 @@ struct FITSImageProcessingConfiguration: Equatable, Codable {
                 debugDescription: "A processing recipe needs between one and 64 stretch stages."
             )
         }
+        let stack = AIProcessingStack(
+            noise: try container.decodeIfPresent(AIProcessing.self, forKey: .ai),
+            sharpen: try container.decodeIfPresent(AIFileToolSettings.self, forKey: .aiSharpen),
+            starRemoval: try container.decodeIfPresent(AIFileToolSettings.self, forKey: .aiStarRemoval),
+            layer: try container.decodeIfPresent(AIFileLayer.self, forKey: .aiLayer) ?? .starless
+        )
+        try stack.validate()
         let background = try container.decodeIfPresent(
             FITSBackgroundConfiguration.self,
             forKey: .background
@@ -1009,13 +1023,12 @@ struct FITSImageProcessingConfiguration: Equatable, Codable {
                 FITSDeconvolutionConfiguration.self,
                 forKey: .deconvolution
             ),
-            ai: try container.decodeIfPresent(AIProcessing.self, forKey: .ai),
+            ai: stack.enabled,
             interactivePreview: try container.decodeIfPresent(
                 Bool.self,
                 forKey: .interactivePreview
             ) ?? false
         )
-        try ai?.validate()
         if let validationMessage = deconvolution?.validationMessage {
             throw DecodingError.dataCorruptedError(
                 forKey: .deconvolution,
@@ -1600,8 +1613,10 @@ enum SeizaCore {
     }
 
     static func renderConfigurationJSON(url: URL, processing: FITSImageProcessingConfiguration) throws -> String {
-        var value = try JSONSerialization.jsonObject(with: processing.jsonData) as! [String: Any]
-        value.removeValue(forKey: "aiNoiseReduction")
+        // AI runs on the linear input before the native display pipeline.
+        var display = processing
+        display.ai = nil
+        var value = try JSONSerialization.jsonObject(with: display.jsonData) as! [String: Any]
         if isDisplayProduct(url) {
             value["sample_domain"] = ["type": "physical-linear", "normalization": [
                 "type": "explicit-range", "black": 0.0, "white": 1.0]]
@@ -1617,7 +1632,7 @@ enum SeizaCore {
     ) throws -> RenderedImage {
         let processing = processing ?? initialProcessing(for: url)
         let linear = try processing.ai.map {
-            try AIRestoration.shared.prepare(url, settings: $0, region: processing.previewRegion, cancel: cancel)
+            try AIRestoration.shared.prepareStack(url, settings: $0, region: processing.previewRegion, cancel: cancel)
         }
         defer { withExtendedLifetime(linear) {} }
         let renderURL = linear?.url ?? url
@@ -1678,7 +1693,7 @@ enum SeizaCore {
         }
         let metadataData = Data(bytes: metadataBytes, count: strlen(metadataBytes))
         let metadata = try JSONDecoder().decode(ImageMetadata.self, from: metadataData)
-        return RenderedImage(image: image, metadata: metadata)
+        return RenderedImage(image: image, metadata: metadata, aiNotes: linear?.notes ?? [])
     }
 
     /// One sRGB RGBA8 image assembly for every 8-bit render surface, so a
@@ -1731,7 +1746,7 @@ enum SeizaCore {
     ) throws -> RenderedImage {
         let processing = processing ?? initialProcessing(for: url)
         let linear = try processing.ai.map {
-            try AIRestoration.shared.prepare(url, settings: $0, region: processing.previewRegion, cancel: cancel)
+            try AIRestoration.shared.prepareStack(url, settings: $0, region: processing.previewRegion, cancel: cancel)
         }
         defer { withExtendedLifetime(linear) {} }
         let renderURL = linear?.url ?? url
@@ -1813,7 +1828,7 @@ enum SeizaCore {
         }
         let metadataData = Data(bytes: metadataBytes, count: strlen(metadataBytes))
         let metadata = try JSONDecoder().decode(ImageMetadata.self, from: metadataData)
-        return RenderedImage(image: image, metadata: metadata)
+        return RenderedImage(image: image, metadata: metadata, aiNotes: linear?.notes ?? [])
     }
 
     static func solve(

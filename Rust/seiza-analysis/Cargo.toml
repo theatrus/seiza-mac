@@ -10,8 +10,8 @@ publish = false
 seiza-fits.workspace = true
 seiza-image-io.workspace = true
 seiza-stacking.workspace = true
-seiza-stars = "0.8.0"
-seiza-stats = "0.1.2"
+seiza-stars.workspace = true
+seiza-stats.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"

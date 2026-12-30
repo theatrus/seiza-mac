@@ -776,7 +776,7 @@ private struct ImagePageView: View {
     @State private var showStretchControls = false
     @State private var stretchDraftStages = [FITSStretchConfiguration.default]
     @State private var selectedStretchStageIndex = 0
-    @State private var aiDraft: AIProcessing?
+    @State private var aiDraft: AIProcessingStack?
     @State private var aiRegion: AIRegion?
     @State private var aiFullPreview = false
     @State private var aiShowOutline = true
@@ -1683,7 +1683,7 @@ private struct ImagePageView: View {
                             AIRegionPicker(width: metadata.width, height: metadata.height) { aiRegion = $0 }
                                 .frame(width: metrics.imageSize.width, height: metrics.imageSize.height)
                         }
-                        if (showStretchControls || stretchPanelPresenter.isPresented), aiDraft != nil,
+                        if (showStretchControls || stretchPanelPresenter.isPresented), aiDraft?.supportsRegion == true,
                            !aiFullPreview, aiShowOutline, let metadata = model.metadata {
                             let r = aiRegion ?? AIRegion.center(width: metadata.width, height: metadata.height)
                             let sx = metrics.imageSize.width / CGFloat(max(1, metadata.width))
@@ -2107,7 +2107,7 @@ private struct ImagePageView: View {
     }
 
     private var isSelectingAIRegion: Bool {
-        stretchPanelPresenter.isPresented && aiDraft != nil && !aiFullPreview
+        stretchPanelPresenter.isPresented && aiDraft?.supportsRegion == true && !aiFullPreview
     }
 
     private func sourceSize(for image: CGImage) -> CGSize {
