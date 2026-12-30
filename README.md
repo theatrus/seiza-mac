@@ -659,8 +659,9 @@ DerivedData/Build/Products/Debug/Seiza.app
 
 Open `Seiza.xcodeproj` to run and sign it with a local development team.
 
-This branch pins Seiza Core and its C ABI to the regional sharpening change
-based on 0.74.0. The checked-in C header comes from the same revision.
+The app pins Seiza Core and its C ABI to the published
+[0.75.0 release](https://github.com/theatrus/seiza/releases/tag/v0.75.0).
+The checked-in C header matches the one in the `seiza-cabi` crate.
 The shared file coordinator introduced by [Seiza #406](https://github.com/theatrus/seiza/pull/406)
 is upstream. Swift calls its C ABI directly; the Mac calibration coordinator has
 moved upstream.
