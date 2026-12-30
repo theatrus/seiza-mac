@@ -47,9 +47,36 @@ struct AIProcessingStack: Equatable {
     }
 
     var enabled: Self? { noise == nil && sharpen == nil && starRemoval == nil ? nil : self }
-    var outputName: String {
-        if noise != nil { return "denoised.fits" }
-        return starRemoval == nil ? AIFileLayer.sharpened.filename : layer.filename
+    var output: AIFileLayer {
+        if noise != nil { return .denoised }
+        return starRemoval == nil ? .sharpened : layer
+    }
+
+    var availableOutputs: [AIFileLayer] {
+        var outputs = sharpen?.layers ?? []
+        outputs += starRemoval?.layers ?? []
+        if noise != nil { outputs.append(.denoised) }
+        return outputs
+    }
+
+    /// Pick the shortest pipeline that produces all requested full-size files.
+    /// Denoising uses the layer being viewed, even if it isn't exported separately.
+    func exporting(_ outputs: Set<AIFileLayer>) throws -> Self {
+        guard !outputs.isEmpty, outputs.isSubset(of: availableOutputs) else {
+            throw SeizaCoreError.message("Choose an available FITS output.")
+        }
+        var request = self
+        if !outputs.contains(.denoised) {
+            request.noise = nil
+            if let selected = starRemoval?.layers.first(where: outputs.contains) {
+                request.layer = selected
+            } else {
+                request.starRemoval = nil
+                request.layer = .starless
+            }
+        }
+        try request.validate()
+        return request
     }
 
     func validate() throws {
@@ -65,9 +92,17 @@ struct AIProcessingStack: Equatable {
 /// Retain the working files while rendering or exporting, even after cache eviction.
 struct AIPreparedImage {
     let url: URL
-    let result: AIFileResult?
+    let results: [AIFileTool: AIFileResult]
     let denoised: AILinearFile?
     let notes: [String]
+
+    func url(for output: AIFileLayer) throws -> URL {
+        if output == .denoised, let denoised { return denoised.url }
+        guard let result = results.values.first(where: { $0.layers.contains(output) }) else {
+            throw SeizaCoreError.message("The \(output.title) output is unavailable.")
+        }
+        return result.url(for: output)
+    }
 }
 
 struct AIRegion: Equatable {
@@ -119,7 +154,7 @@ enum AIFileTool: String, CaseIterable, Codable, Sendable {
 }
 
 enum AIFileLayer: String, Codable, Sendable {
-    case starless, stars, spikes, galaxies, sharpened
+    case starless, stars, spikes, galaxies, sharpened, denoised
 
     var independentOfGalaxySplit: Bool { self == .stars || self == .spikes }
     var title: String { self == .spikes ? "Diffraction Spikes" : rawValue.capitalized }
@@ -444,20 +479,18 @@ final class AIRestoration {
         let accessing = catalog?.startAccessingSecurityScopedResource() ?? false
         defer { if accessing { catalog?.stopAccessingSecurityScopedResource() } }
         var url = source
-        var result: AIFileResult?
+        var results: [AIFileTool: AIFileResult] = [:]
         var notes: [String] = []
         for (stage, stageRegion) in settings.fileStages(region: region) {
-            let (output, messages) = try withExtendedLifetime(result) {
-                try processFile(url, settings: stage, catalogDirectory: catalog,
-                                region: stageRegion, layer: settings.layer, cancel: signal)
-            }
+            let (output, messages) = try processFile(url, settings: stage, catalogDirectory: catalog,
+                                                     region: stageRegion, layer: settings.layer, cancel: signal)
             notes += messages
-            result = output
+            results[stage.tool] = output
             url = output.url(for: stage.tool == .sharpen ? .sharpened : settings.layer)
         }
         let denoised = try settings.noise.map { try prepare(url, settings: $0, region: region, cancel: signal) }
         try signal.check()
-        return AIPreparedImage(url: denoised?.url ?? url, result: result, denoised: denoised, notes: notes)
+        return AIPreparedImage(url: denoised?.url ?? url, results: results, denoised: denoised, notes: notes)
     }
 
     // A stretch drag, preview refinement or layer switch must not reopen a

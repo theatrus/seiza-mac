@@ -3882,6 +3882,54 @@ final class AIFileToolTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: loaded.url(for: .spikes)), Data("spikes".utf8))
     }
 
+    func testChoosingOutputsPreservesDenoiseInputAndSkipsUnneededStages() throws {
+        let stack = AIProcessingStack(noise: AIProcessing(), sharpen: .init(tool: .sharpen),
+                                      starRemoval: .init(tool: .starless), layer: .stars)
+        XCTAssertEqual(stack.availableOutputs, [.sharpened, .starless, .stars, .spikes, .galaxies, .denoised])
+        for output in stack.availableOutputs {
+            let run = try stack.exporting([output])
+            XCTAssertEqual(run.output, output)
+            XCTAssertEqual(run.noise != nil, output == .denoised)
+            XCTAssertEqual(run.starRemoval != nil, output != .sharpened)
+            XCTAssertEqual(run.sharpen, stack.sharpen)
+        }
+        XCTAssertEqual(try stack.exporting([.denoised, .galaxies, .sharpened]), stack)
+        XCTAssertNil(try stack.exporting([.galaxies, .starless]).noise)
+        XCTAssertThrowsError(try stack.exporting([]))
+        let noise = AIProcessingStack(noise: AIProcessing())
+        XCTAssertEqual(noise.availableOutputs, [.denoised])
+        XCTAssertThrowsError(try noise.exporting([.stars]))
+        XCTAssertEqual(try noise.exporting([.denoised]), noise)
+    }
+
+    func testSaveOutputsWritesOnlyTheSelectedFilesAndCleansUpFailures() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let sharpen = try AIFileResult(layers: [.sharpened])
+        let split = try AIFileResult(layers: AIFileToolSettings(tool: .starless).layers)
+        let noise = AILinearFile()
+        try Data("sharp".utf8).write(to: sharpen.url(for: .sharpened))
+        try Data("stars".utf8).write(to: split.url(for: .stars))
+        try Data("clean".utf8).write(to: noise.url)
+        let prepared = AIPreparedImage(url: noise.url, results: [.sharpen: sharpen, .starless: split],
+                                       denoised: noise, notes: [])
+        let export = AIFileExport(image: prepared, original: root.appendingPathComponent("M42.fits"))
+        let cancel = AICancellation()
+        let folder = try export.saveOutputs([.stars, .denoised, .sharpened], in: root, cancel: cancel)
+        let expected = ["sharpened.fits": "sharp", "stars.fits": "stars", "denoised.fits": "clean"]
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: folder.path)), Set(expected.keys))
+        for (name, contents) in expected {
+            XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent(name)), Data(contents.utf8))
+        }
+        XCTAssertThrowsError(try export.saveOutputs([], in: root, cancel: cancel))
+        XCTAssertThrowsError(try export.saveOutputs([.stars, .galaxies], in: root, cancel: cancel))
+        cancel.cancel()
+        XCTAssertThrowsError(try export.saveOutputs([.stars, .sharpened], in: root, cancel: cancel))
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.path), [folder.lastPathComponent])
+    }
+
     func testEvictionLeavesAnOpenLayerSaveableAndProtectsTheOriginal() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -3897,7 +3945,7 @@ final class AIFileToolTests: XCTestCase {
             try cache.store(first, output: result, notes: [], cancel: cancel)
             try fm.setAttributes([.modificationDate: Date.distantPast], ofItemAtPath: root.appendingPathComponent(first).path)
             document = AIFileExport(image: AIPreparedImage(url: result.url(for: .spikes),
-                result: result, denoised: nil, notes: []), original: original)
+                results: [.starless: result], denoised: nil, notes: []), original: original)
             try cache.store(second, output: result, notes: [], cancel: cancel)
         }
         XCTAssertFalse(fm.fileExists(atPath: root.appendingPathComponent(first).path))
@@ -3906,7 +3954,7 @@ final class AIFileToolTests: XCTestCase {
         XCTAssertThrowsError(try document.save(to: original, cancel: cancel))
         let target = root.appendingPathComponent("M31-diffraction-spikes.fits")
         try document.save(to: target, cancel: cancel)
-        let folder = try document.saveLayers(in: root, cancel: cancel)
+        let folder = try document.saveOutputs(Set(AIFileToolSettings(tool: .starless).layers), in: root, cancel: cancel)
         XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: folder.path)),
                        Set(AIFileToolSettings(tool: .starless).layers.map(\.filename)))
         XCTAssertFalse(fm.fileExists(atPath: ProcessingRecipe.url(for: original).path))

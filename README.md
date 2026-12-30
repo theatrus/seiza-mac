@@ -149,9 +149,9 @@ the settings beside the source. Turn a step off to remove it.
   run only the tiles it needs, or choose **Full Image**. Use the model defaults
   or adjust **Star width** and **Detail width**.
 - **AI Star Removal** uses the same rectangle. Choose **Starless**, **Stars**,
-  **Diffraction Spikes**, or **Galaxies** in **Layer**. The image outside
-  the selection shows the input to Star Removal. Choose **Full Image** to
-  inspect the entire split.
+  **Diffraction Spikes**, or **Galaxies** in **Output** above **Preview**.
+  The image outside the selection shows the input to Star Removal. Choose
+  **Full Image** to inspect the entire split.
 - Stars and Diffraction Spikes previews skip distant tiles. Starless and
   Galaxies previews also skip them with **Keep galaxies** at 100%. Separating
   galaxies needs the full field to trace connected structures and measure
@@ -160,11 +160,16 @@ the settings beside the source. Turn a step off to remove it.
   removal so the star fit sees a consistent image. Noise reduction applies
   to the selected layer.
 
-**Save Linear AI FITS** writes a full-resolution copy of the selected result
-before display adjustments. **Save FITS Layer Set** saves the four aligned
-layers before noise reduction. Use **Open Layers** to inspect the saved files
-separately. Neither action saves a processing recipe. Seiza caches up to
-12 full results across launches, with a 4 GiB disk limit.
+**Save Linear AI FITS** writes the current result at full resolution before
+display adjustments. To choose a different output or save several at once,
+click **Save Outputs**. Check any combination of the four Star Removal
+layers, **Sharpened**, and **Denoised** from the enabled steps. The four
+layers are saved before noise reduction. **Denoised** uses the layer chosen
+in **Output**.
+
+Save one file directly or choose a folder for multiple files. **Open Outputs**
+opens just the files you saved. Neither export saves a processing recipe.
+Seiza caches up to 12 full results across launches, with a 4 GiB disk limit.
 
 **Keep halos** and **Keep galaxies** move signal back into the starless image
 as you increase them. The controls start at zero for a full split. With an image
