@@ -6,7 +6,7 @@ struct FITSStretchControlsView: View {
     @Binding var selectedStageIndex: Int
     @Binding var background: FITSBackgroundConfiguration?
     @Binding var deconvolution: FITSDeconvolutionConfiguration?
-    @Binding var ai: AIProcessing?
+    @Binding var ai: AIProcessingStack?
     @Binding var region: AIRegion?
     @Binding var fullPreview: Bool
     @Binding var showOutline: Bool
@@ -18,13 +18,13 @@ struct FITSStretchControlsView: View {
     let preview: (
         FITSStretchStack,
         FITSBackgroundConfiguration?,
-        FITSDeconvolutionConfiguration?, AIProcessing?, AIRegion?
+        FITSDeconvolutionConfiguration?, AIProcessingStack?, AIRegion?
     ) -> Void
     let clearPreview: () -> Void
     let save: (
         FITSStretchStack,
         FITSBackgroundConfiguration?,
-        FITSDeconvolutionConfiguration?, AIProcessing?
+        FITSDeconvolutionConfiguration?, AIProcessingStack?
     ) async throws -> Void
     let cancel: () -> Void
 
@@ -62,7 +62,7 @@ struct FITSStretchControlsView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    AIProcessingControls(model: model, settings: $ai, region: $region,
+                    AIProcessingControls(model: model, stack: $ai, region: $region,
                                          fullPreview: $fullPreview, showOutline: $showOutline)
                     Divider()
                     VStack(alignment: .leading, spacing: 8) {
@@ -278,7 +278,7 @@ struct FITSStretchControlsView: View {
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 if saveTask != nil { ProgressView("Applying processing…").controlSize(.small) }
-                Button(model.hasUnsavedFile ? "Apply Changes" : "Save Changes") {
+                Button("Save Changes") {
                     saveTask = Task { @MainActor in
                         defer { saveTask = nil }
                         do {

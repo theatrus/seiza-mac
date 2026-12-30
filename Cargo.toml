@@ -3,9 +3,16 @@ resolver = "3"
 members = ["Rust/seiza-analysis", "Rust/seiza-mac-core"]
 
 [workspace.dependencies]
-seiza-fits = "=0.15.1"
-seiza-image-io = "=0.20.0"
-seiza-stacking = "=0.87.0"
+seiza = { git = "https://github.com/theatrus/seiza", rev = "098681ead0e72bcd07dbefa4d4c7314b883bdd88" }
+seiza-cabi = { git = "https://github.com/theatrus/seiza", rev = "098681ead0e72bcd07dbefa4d4c7314b883bdd88" }
+seiza-compose = { git = "https://github.com/theatrus/seiza", rev = "098681ead0e72bcd07dbefa4d4c7314b883bdd88" }
+seiza-download = { git = "https://github.com/theatrus/seiza", rev = "098681ead0e72bcd07dbefa4d4c7314b883bdd88" }
+seiza-fits = { git = "https://github.com/theatrus/seiza", rev = "098681ead0e72bcd07dbefa4d4c7314b883bdd88" }
+seiza-image-io = { git = "https://github.com/theatrus/seiza", rev = "098681ead0e72bcd07dbefa4d4c7314b883bdd88" }
+seiza-stacking = { git = "https://github.com/theatrus/seiza", rev = "098681ead0e72bcd07dbefa4d4c7314b883bdd88" }
+seiza-stars = { git = "https://github.com/theatrus/seiza", rev = "098681ead0e72bcd07dbefa4d4c7314b883bdd88" }
+seiza-stats = { git = "https://github.com/theatrus/seiza", rev = "098681ead0e72bcd07dbefa4d4c7314b883bdd88" }
+seiza-stretch = { git = "https://github.com/theatrus/seiza", rev = "098681ead0e72bcd07dbefa4d4c7314b883bdd88" }
 
 [profile.release]
 # macOS 27's loader rejects stripped host proc-macro dylibs with a misaligned

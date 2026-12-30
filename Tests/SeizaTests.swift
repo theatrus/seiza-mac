@@ -3717,6 +3717,54 @@ final class ColorToolsIntegrationTests: XCTestCase {
 }
 
 final class AIFileToolTests: XCTestCase {
+    func testAIStackRoundTripsWithoutWritingPreviewGeometryOrEnablingNoise() throws {
+        var recipe = FITSImageProcessingConfiguration.default
+        let sharpen = AIFileToolSettings(tool: .sharpen, backend: "cpu", stars: 0.42, detail: 0.35)
+        var stack = AIProcessingStack(sharpen: sharpen)
+        XCTAssertTrue(stack.supportsRegion)
+        stack.starRemoval = AIFileToolSettings(tool: .starless, halos: 0.2, galaxies: 0.9)
+        stack.layer = .galaxies
+        XCTAssertFalse(stack.supportsRegion)
+        recipe.ai = stack
+        recipe.previewRegion = AIRegion(x: 45, y: 30, width: 60, height: 55)
+        let data = try JSONEncoder().encode(ProcessingRecipe(recipe))
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("aiNoiseReduction"))
+        let restored = try ProcessingRecipe.decode(data)
+        XCTAssertEqual(restored.ai, stack)
+        XCTAssertNil(restored.previewRegion)
+        let display = try SeizaCore.renderConfigurationJSON(url: URL(fileURLWithPath: "/M31.fits"), processing: restored)
+        XCTAssertFalse(display.contains("aiSharpen"))
+        XCTAssertFalse(display.contains("aiStarRemoval"))
+        stack.noise = AIProcessing()
+        XCTAssertTrue(stack.supportsRegion)
+        recipe.ai = stack
+        XCTAssertEqual(try ProcessingRecipe.decode(recipe.jsonData).ai, stack)
+        stack.starRemoval = nil
+        XCTAssertThrowsError(try stack.validate())
+        XCTAssertNil(AIProcessingStack().enabled)
+    }
+
+    func testRegionalSharpenRequestNeverLeaksIntoTheFullExport() throws {
+        let sharpen = AIFileToolSettings(tool: .sharpen)
+        let output = try AIFileResult(layers: sharpen.layers)
+        let region = AIRegion(x: 3, y: 6, width: 99, height: 100)
+        let preview = try sharpen.request(output: output, region: region)
+        let value = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(preview.utf8)) as? [String: Any])
+        XCTAssertEqual(value["region"] as? [String: Int], ["x": 3, "y": 6, "width": 99, "height": 100])
+        XCTAssertEqual(try sharpen.request(output: output), "{}")
+    }
+
+    func testAIStagesUndoAndRedoTogether() {
+        let stack = AIProcessingStack(sharpen: .init(tool: .sharpen), starRemoval: .init(tool: .starless), layer: .stars)
+        var history = FITSLinearProcessingHistory(background: nil, deconvolution: nil)
+        history.commit(background: nil, deconvolution: nil, ai: stack)
+        history.undoAligned()
+        XCTAssertNil(history.current.ai)
+        history.redoAligned()
+        XCTAssertEqual(history.current.ai, stack)
+    }
+
+
     func testStarRemovalRequestSavesFourLayersAndUsesRetentionShares() throws {
         let settings = AIFileToolSettings(tool: .starless, halos: 0.25, galaxies: 1)
         let result = try AIFileResult(layers: settings.layers)
@@ -3781,24 +3829,26 @@ final class AIFileToolTests: XCTestCase {
         let first = String(repeating: "a", count: 64), second = String(repeating: "b", count: 64)
         let cancel = AICancellation()
         let original = root.appendingPathComponent("M31.fits")
-        let document: AIFileDocument
+        let document: AIFileExport
         do {
             let result = try AIFileResult(layers: AIFileToolSettings(tool: .starless).layers)
             for item in result.layers { try Data(item.rawValue.utf8).write(to: result.url(for: item)) }
             try cache.store(first, output: result, notes: [], cancel: cancel)
             try fm.setAttributes([.modificationDate: Date.distantPast], ofItemAtPath: root.appendingPathComponent(first).path)
-            document = AIFileDocument(result: result, layer: .spikes, original: original, stem: "M31", notes: [])
+            document = AIFileExport(image: AIPreparedImage(url: result.url(for: .spikes),
+                result: result, denoised: nil, notes: []), original: original)
             try cache.store(second, output: result, notes: [], cancel: cancel)
         }
         XCTAssertFalse(fm.fileExists(atPath: root.appendingPathComponent(first).path))
         XCTAssertTrue(fm.fileExists(atPath: root.appendingPathComponent(second).path))
         try Data("input".utf8).write(to: original)
-        XCTAssertEqual(document.title, "M31-diffraction-spikes.fits · Unsaved")
         XCTAssertThrowsError(try document.save(to: original, cancel: cancel))
-        let target = root.appendingPathComponent(document.name)
+        let target = root.appendingPathComponent("M31-diffraction-spikes.fits")
         try document.save(to: target, cancel: cancel)
-        document.savedURL = target
-        XCTAssertEqual(document.title, "M31-diffraction-spikes.fits")
+        let folder = try document.saveLayers(in: root, cancel: cancel)
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: folder.path)),
+                       Set(AIFileToolSettings(tool: .starless).layers.map(\.filename)))
+        XCTAssertFalse(fm.fileExists(atPath: ProcessingRecipe.url(for: original).path))
         XCTAssertEqual(try Data(contentsOf: target), Data("spikes".utf8))
         XCTAssertEqual(try Data(contentsOf: original), Data("input".utf8))
     }
@@ -3887,7 +3937,7 @@ final class DenoiseProcessingTests: XCTestCase {
 
     func testWindowsRecipePreservesAIAndOmitsPreviewGeometry() throws {
         var recipe = FITSImageProcessingConfiguration.default
-        recipe.ai = AIProcessing(model: "noise-tiny", backend: "cpu", precision: "f32", high: 0.7, low: 0.2)
+        recipe.ai = AIProcessingStack(noise: AIProcessing(model: "noise-tiny", backend: "cpu", precision: "f32", high: 0.7, low: 0.2))
         recipe.previewRegion = AIRegion(x: 0, y: 0, width: 5, height: 5)
         let encoded = try JSONEncoder().encode(ProcessingRecipe(recipe))
         let root = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])

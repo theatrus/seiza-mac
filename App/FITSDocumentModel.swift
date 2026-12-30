@@ -122,7 +122,7 @@ final class PreviousImageCache {
 }
 
 struct FITSLinearProcessingState: Equatable {
-    var ai: AIProcessing? = nil
+    var ai: AIProcessingStack? = nil
     let background: FITSBackgroundConfiguration?
     let deconvolution: FITSDeconvolutionConfiguration?
 }
@@ -135,7 +135,7 @@ struct FITSLinearProcessingHistory: Equatable {
     init(
         background: FITSBackgroundConfiguration?,
         deconvolution: FITSDeconvolutionConfiguration?,
-        ai: AIProcessing? = nil
+        ai: AIProcessingStack? = nil
     ) {
         current = FITSLinearProcessingState(
             ai: ai, background: background,
@@ -146,7 +146,7 @@ struct FITSLinearProcessingHistory: Equatable {
     mutating func commit(
         background: FITSBackgroundConfiguration?,
         deconvolution: FITSDeconvolutionConfiguration?,
-        ai: AIProcessing? = nil
+        ai: AIProcessingStack? = nil
     ) {
         undoStates.append(current)
         current = FITSLinearProcessingState(
@@ -202,8 +202,8 @@ final class ImageDocumentModel: ObservableObject {
     }
 
     let url: URL
-    let fileDocument: AIFileDocument?
-    var hasUnsavedFile: Bool { fileDocument != nil && fileDocument?.savedURL == nil }
+    @Published private(set) var aiNotes: [String] = []
+    private var committedNotes: [String] = []
     @Published var processingNotice: String?
     private var restoringRecipe = false
     @Published private(set) var frameProbe: CalibrationFrameProbe?
@@ -262,14 +262,12 @@ final class ImageDocumentModel: ObservableObject {
         processingConfiguration: FITSImageProcessingConfiguration? = nil,
         stretchHistory carriedStretchHistory: FITSStretchHistory? = nil,
         linearProcessingHistory carriedLinearProcessingHistory: FITSLinearProcessingHistory? = nil,
-        previousFrame: PreviousImageCache.Frame? = nil,
-        fileDocument: AIFileDocument? = nil
+        previousFrame: PreviousImageCache.Frame? = nil
     ) {
         self.url = url
-        self.fileDocument = fileDocument
         var saved: FITSImageProcessingConfiguration?
         var readError: String?
-        if fileDocument == nil, ImageCollection.isStackableImage(url) {
+        if ImageCollection.isStackableImage(url) {
             do {
                 saved = try ProcessingRecipe.read(for: url)
                 if saved?.ai != nil && !AIRestoration.supported {
@@ -402,7 +400,7 @@ final class ImageDocumentModel: ObservableObject {
 
     private func recordProcessingChange(
         background: FITSBackgroundConfiguration?,
-        deconvolution: FITSDeconvolutionConfiguration?, ai: AIProcessing?
+        deconvolution: FITSDeconvolutionConfiguration?, ai: AIProcessingStack?
     ) {
         var history = linearProcessingHistory
         history.commit(background: background, deconvolution: deconvolution, ai: ai)
@@ -463,7 +461,7 @@ final class ImageDocumentModel: ObservableObject {
         with stack: FITSStretchStack,
         backgroundConfiguration: FITSBackgroundConfiguration?,
         deconvolution: FITSDeconvolutionConfiguration? = nil,
-        ai: AIProcessing? = nil
+        ai: AIProcessingStack? = nil
     ) {
         guard
             stack.stages.allSatisfy({ $0.validationMessage == nil }),
@@ -525,8 +523,6 @@ final class ImageDocumentModel: ObservableObject {
 
     /// The only document action that creates or replaces a processing sidecar.
     @MainActor func saveProcessing() {
-        guard !hasUnsavedFile else { return }
-        let url = fileDocument?.savedURL ?? self.url
         do { try ProcessingRecipe(processingConfiguration).save(beside: url) }
         catch let error as NSError where error.domain == NSCocoaErrorDomain &&
             [NSFileWriteNoPermissionError, NSFileReadNoPermissionError].contains(error.code) {
@@ -566,7 +562,7 @@ final class ImageDocumentModel: ObservableObject {
         stretchStack: FITSStretchStack,
         backgroundConfiguration: FITSBackgroundConfiguration?,
         deconvolution: FITSDeconvolutionConfiguration? = nil,
-        ai: AIProcessing? = nil, region: AIRegion? = nil,
+        ai: AIProcessingStack? = nil, region: AIRegion? = nil,
         zoom: Double = 1,
         displayScale: Double = 1
     ) {
@@ -583,7 +579,7 @@ final class ImageDocumentModel: ObservableObject {
             backgroundConfiguration: backgroundConfiguration,
             deconvolution: deconvolution, ai: ai
         )
-        requestedProcessing.previewRegion = ai == nil ? nil : region
+        requestedProcessing.previewRegion = ai?.supportsRegion == true ? region : nil
         guard requestedProcessing != processingConfiguration else {
             cancelPreview()
             return
@@ -631,6 +627,7 @@ final class ImageDocumentModel: ObservableObject {
             switch result {
             case .success(let rendered):
                 self.previewError = nil
+                self.aiNotes = rendered.aiNotes
                 self.image = rendered.image
                 self.metadata = rendered.metadata
                 self.loadState = .loaded
@@ -654,6 +651,7 @@ final class ImageDocumentModel: ObservableObject {
         isPreviewRendering = false
         previewProgress = nil
         previewError = nil
+        aiNotes = committedNotes
         if let committedImage {
             image = committedImage
             metadata = committedMetadata
@@ -704,6 +702,8 @@ final class ImageDocumentModel: ObservableObject {
         committedSourceStamp = stamp
         committedProcessing = processing
         image = rendered.image
+        committedNotes = rendered.aiNotes
+        aiNotes = rendered.aiNotes
         committedImage = rendered.image
         previewImage = nil
         metadata = rendered.metadata

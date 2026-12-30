@@ -140,16 +140,26 @@ recommended models on first use. Installed models process images locally.
 
 ### Sharpen and Star Removal
 
-Open **Linear Tools** in the viewer. Choose **Sharpen** or **Star Removal**,
-adjust the settings, then select **Apply**. Each run uses the full linear image
-before the viewer’s **Processing** adjustments. Sharpen replaces the view with
-the sharpened image. Star Removal shows Starless in the current window and
-opens Stars, Diffraction Spikes, and Galaxies in separate windows.
+In **Processing**, turn on **AI Sharpen** or **AI Star Removal**. Changes
+preview in the viewer alongside your stretch and other adjustments. **Cancel**
+restores the previous view. **Save Changes** applies the full image and saves
+the settings beside the source. Turn a step off to remove it.
 
-Use **Save FITS As** in each window for a linear copy, or **Save FITS Layer Set**
-in the Starless window for all four layers. **Export** includes the display
-adjustments. **Revert to Original** returns to the source image. Seiza can reuse
-up to 12 recent result sets across restarts, with a 4 GiB disk limit.
+- **AI Sharpen** measures stars across the image. Drag a preview rectangle to
+  run only the tiles it needs, or choose **Full Image**. Use the model defaults
+  or adjust **Star width** and **Detail width**.
+- **AI Star Removal** separates the full image. Choose **Starless**, **Stars**,
+  **Diffraction Spikes**, or **Galaxies** in **Layer** to view each result.
+  Switching layers reuses the split.
+- With multiple steps enabled, Seiza sharpens first, separates stars next,
+  then reduces noise on the selected layer. With Star Removal enabled, Sharpen
+  uses the whole field and the preview rectangle applies only to noise reduction.
+
+**Save Linear AI FITS** writes a full-resolution copy of the selected result
+before display adjustments. **Save FITS Layer Set** saves the four aligned
+layers before noise reduction. Use **Open Layers** to inspect the saved files
+separately. Neither action saves a processing recipe. Seiza caches up to
+12 full results across launches, with a 4 GiB disk limit.
 
 **Keep halos** and **Keep galaxies** move signal back into the starless image
 as you increase them. The controls start at zero for a full split. With an image
@@ -624,9 +634,8 @@ DerivedData/Build/Products/Debug/Seiza.app
 
 Open `Seiza.xcodeproj` to run and sign it with a local development team.
 
-This branch targets `seiza-cabi`/`seiza` 0.73.3,
-`seiza-parallax` 0.45.0, `seiza-stacking` 0.87.0, `seiza-compose` 0.23.0 and
-`seiza-download` 0.16.1.
+This branch pins Seiza Core and its C ABI to the regional sharpening change
+based on 0.74.0. The checked-in C header comes from the same revision.
 The shared file coordinator introduced by [Seiza #406](https://github.com/theatrus/seiza/pull/406)
 is upstream. Swift calls its C ABI directly; the Mac calibration coordinator has
 moved upstream.
@@ -636,7 +645,7 @@ must be updated together. About reports the linked release version and source
 commit. [Graded calibration setup](docs/STACKING-CALIBRATION.md) uses the shared library
 policy and master builders. Live acquisition retains its existing optional
 [flat-quality review](docs/CALIBRATION-QUALITY.md).
-Cargo uses exact published crate versions and records their registry checksums.
+Cargo.lock records the exact upstream commit used by this build.
 Shared header I/O now replaces the Mac-only FITS/XISF transfer-marker dispatcher; see
 [the image I/O boundary](docs/IMAGE-IO.md).
 

@@ -159,9 +159,6 @@ struct ViewerView: View {
     let processingClipboardCoordinator: ImageProcessingClipboardCoordinator
     let stackCommandCoordinator: StackImagesCommandCoordinator
     let onSelectionChange: (URL) -> Void
-    let onFileTitle: (String) -> Void
-    let onOpenLayers: ([AIFileDocument]) -> Void
-    @State private var fileDocuments: [Int: AIFileDocument]
     let onDropURLs: ([URL]) -> Void
     let onStackComplete: (ImageStackBatchResult) -> Void
 
@@ -187,10 +184,7 @@ struct ViewerView: View {
         editCoordinator: ImageEditCommandCoordinator,
         processingClipboardCoordinator: ImageProcessingClipboardCoordinator,
         stackCommandCoordinator: StackImagesCommandCoordinator,
-        fileDocument: AIFileDocument? = nil,
         onSelectionChange: @escaping (URL) -> Void = { _ in },
-        onFileTitle: @escaping (String) -> Void = { _ in },
-        onOpenLayers: @escaping ([AIFileDocument]) -> Void = { _ in },
         onDropURLs: @escaping ([URL]) -> Void = { _ in },
         onStackComplete: @escaping (ImageStackBatchResult) -> Void = { _ in }
     ) {
@@ -212,8 +206,6 @@ struct ViewerView: View {
         self.processingClipboardCoordinator = processingClipboardCoordinator
         self.stackCommandCoordinator = stackCommandCoordinator
         self.onSelectionChange = onSelectionChange
-        self.onFileTitle = onFileTitle
-        self.onOpenLayers = onOpenLayers
         self.onDropURLs = onDropURLs
         self.onStackComplete = onStackComplete
         let order = collection.groups(for: showsImageBrowser ? initialGrouping : .none)
@@ -221,8 +213,7 @@ struct ViewerView: View {
         let selectedIndex = order[min(max(initialIndex, 0), max(order.count - 1, 0))]
         initialImageURL = urls[selectedIndex]
         _selectedIndex = State(initialValue: selectedIndex)
-        _fileDocuments = State(initialValue: fileDocument.map { [selectedIndex: $0] } ?? [:])
-        _model = State(initialValue: ImageDocumentModel(url: initialImageURL, fileDocument: fileDocument))
+        _model = State(initialValue: ImageDocumentModel(url: initialImageURL))
         _showImageBrowser = State(initialValue: showsImageBrowser)
     }
 
@@ -253,13 +244,7 @@ struct ViewerView: View {
                 canGoPrevious: position > 0,
                 canGoNext: position + 1 < order.count,
                 goPrevious: { move(by: -1) },
-                goNext: { move(by: 1) },
-                applyFile: { [source = model] output, notes in
-                    guard model === source else { return }
-                    applyFile(output, notes: notes)
-                },
-                revertFile: revertFile,
-                onFileTitle: onFileTitle
+                goNext: { move(by: 1) }
             )
             .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -276,8 +261,7 @@ struct ViewerView: View {
             return true
         } isTargeted: { isDropTarget = $0 }
         .onAppear {
-            if let document = model.fileDocument { onFileTitle(document.title) }
-            else { onSelectionChange(currentURL) }
+            onSelectionChange(currentURL)
         }
         .onChange(of: browserGrouping) { _, grouping in
             preferredBrowserGrouping = grouping
@@ -345,28 +329,6 @@ struct ViewerView: View {
         select(order[newPosition])
     }
 
-    private func applyFile(_ output: AIFileResult, notes: [String]) {
-        let original = model.fileDocument?.original ?? model.url
-        let name = model.fileDocument?.name ?? model.url.lastPathComponent
-        let documents = output.layers.map {
-            AIFileDocument(result: output, layer: $0, original: original,
-                           stem: (name as NSString).deletingPathExtension, notes: notes)
-        }
-        guard let primary = documents.first else { return }
-        fileDocuments[selectedIndex] = primary
-        model = ImageDocumentModel(url: primary.url, processingConfiguration: model.processingConfiguration,
-            stretchHistory: model.stretchHistory, linearProcessingHistory: model.linearProcessingHistory,
-            fileDocument: primary)
-        onFileTitle(primary.title)
-        onOpenLayers(Array(documents.dropFirst()))
-    }
-
-    private func revertFile() {
-        guard let original = fileDocuments.removeValue(forKey: selectedIndex)?.original else { return }
-        model = ImageDocumentModel(url: original)
-        onSelectionChange(original)
-    }
-
     private func select(_ index: Int) {
         guard urls.indices.contains(index), index != selectedIndex else { return }
         let carriesProcessing = showsImageBrowser
@@ -376,17 +338,14 @@ struct ViewerView: View {
         let linearProcessingHistory = carriesProcessing ? model.linearProcessingHistory : nil
         let previousFrame = previousImages.exchange(with: carriesProcessing ? model.navigationFrame : nil)
         selectedIndex = index
-        let document = fileDocuments[index]
         model = ImageDocumentModel(
-            url: document?.url ?? urls[index],
+            url: urls[index],
             processingConfiguration: processing,
             stretchHistory: stretchHistory,
             linearProcessingHistory: linearProcessingHistory,
-            previousFrame: carriesProcessing ? previousFrame : nil,
-            fileDocument: document
+            previousFrame: carriesProcessing ? previousFrame : nil
         )
-        if let document { onFileTitle(document.title) }
-        else { onSelectionChange(urls[index]) }
+        onSelectionChange(urls[index])
     }
 }
 
@@ -775,11 +734,6 @@ private struct ImagePageView: View {
     let canGoNext: Bool
     let goPrevious: () -> Void
     let goNext: () -> Void
-    let applyFile: (AIFileResult, [String]) -> Void
-    let revertFile: () -> Void
-    let onFileTitle: (String) -> Void
-    @State private var showFileTools = false
-    @StateObject private var fileOperation = AIFileOperation()
 
     @Environment(\.displayScale) private var displayScale
     @ObservedObject private var model: ImageDocumentModel
@@ -822,7 +776,7 @@ private struct ImagePageView: View {
     @State private var showStretchControls = false
     @State private var stretchDraftStages = [FITSStretchConfiguration.default]
     @State private var selectedStretchStageIndex = 0
-    @State private var aiDraft: AIProcessing?
+    @State private var aiDraft: AIProcessingStack?
     @State private var aiRegion: AIRegion?
     @State private var aiFullPreview = false
     @State private var aiShowOutline = true
@@ -843,10 +797,7 @@ private struct ImagePageView: View {
         canGoPrevious: Bool,
         canGoNext: Bool,
         goPrevious: @escaping () -> Void,
-        goNext: @escaping () -> Void,
-        applyFile: @escaping (AIFileResult, [String]) -> Void,
-        revertFile: @escaping () -> Void,
-        onFileTitle: @escaping (String) -> Void
+        goNext: @escaping () -> Void
     ) {
         self.position = position
         self.itemCount = itemCount
@@ -854,9 +805,6 @@ private struct ImagePageView: View {
         self.canGoNext = canGoNext
         self.goPrevious = goPrevious
         self.goNext = goNext
-        self.applyFile = applyFile
-        self.revertFile = revertFile
-        self.onFileTitle = onFileTitle
         _showInspector = showInspector
         _model = ObservedObject(wrappedValue: model)
         _exportCoordinator = ObservedObject(wrappedValue: exportCoordinator)
@@ -868,22 +816,8 @@ private struct ImagePageView: View {
 
     var body: some View {
         HSplitView {
-            VStack(spacing: 0) {
-                imagePane
-                    .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
-                if let document = model.fileDocument {
-                    Divider()
-                    AIFileSaveBar(document: document, operation: fileOperation,
-                                  revert: revertFile, titleChanged: onFileTitle)
-                        .disabled(showStretchControls || stretchPanelPresenter.isPresented)
-                }
-            }
-            if showFileTools {
-                AIFileToolControls(model: model, operation: fileOperation,
-                    editing: showStretchControls || stretchPanelPresenter.isPresented,
-                    apply: applyFile, close: { showFileTools = false })
-                    .frame(minWidth: 290, idealWidth: 315, maxWidth: 390)
-            }
+            imagePane
+                .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
             if showInspector {
                 InspectorView(
                     model: model,
@@ -945,7 +879,7 @@ private struct ImagePageView: View {
                 } label: {
                     Label("Processing", systemImage: "slider.horizontal.3")
                 }
-                .disabled(!model.supportsAstronomyProcessing || fileOperation.busy)
+                .disabled(!model.supportsAstronomyProcessing)
                 .help(
                     model.supportsAstronomyProcessing
                         ? "Stretch: \(model.stretchConfiguration.type.title)"
@@ -954,12 +888,6 @@ private struct ImagePageView: View {
                 .popover(isPresented: $showStretchControls, arrowEdge: .bottom) {
                     stretchEditor(presentation: .popover)
                 }
-
-                Button { showFileTools.toggle() } label: {
-                    Label("Linear Tools", systemImage: "wand.and.stars")
-                }
-                .disabled(!AIRestoration.supported || (!showFileTools && !model.supportsAstronomyProcessing))
-                .help(AIRestoration.supported ? "Sharpen or remove stars from the full linear image" : "Requires Apple silicon")
 
                 Button {
                     startSolve()
@@ -1159,17 +1087,12 @@ private struct ImagePageView: View {
             }
         }
         .onChange(of: model.url) { _, _ in
-            fileOperation.reset()
             showStretchControls = false
             stretchPanelPresenter.close()
             aiRegion = nil
             isPickingSymmetryPoint = false
             returnsToStretchPanelAfterPicking = false
             copiesImageWhenPreviewFinishes = false
-            if model.fileDocument != nil {
-                synchronizeEditAvailability()
-                return
-            }
             zoom = 1
             pinchStartZoom = nil
             pinchAnchor = nil
@@ -1185,7 +1108,6 @@ private struct ImagePageView: View {
             synchronizeEditAvailability()
         }
         .onDisappear {
-            fileOperation.reset()
             stretchPanelPresenter.close()
         }
         .background { commandObservers }
@@ -1482,7 +1404,8 @@ private struct ImagePageView: View {
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
         panel.allowedContentTypes = [options.format.contentType]
-        panel.nameFieldStringValue = ((model.fileDocument?.name ?? model.url.lastPathComponent) as NSString).deletingPathExtension + "." + options.format.fileExtension
+        panel.nameFieldStringValue = model.url.deletingPathExtension()
+            .lastPathComponent + "." + options.format.fileExtension
         panel.accessoryView = NSHostingView(
             rootView: ImageExportAccessoryView(
                 options: options,
@@ -1760,7 +1683,7 @@ private struct ImagePageView: View {
                             AIRegionPicker(width: metadata.width, height: metadata.height) { aiRegion = $0 }
                                 .frame(width: metrics.imageSize.width, height: metrics.imageSize.height)
                         }
-                        if (showStretchControls || stretchPanelPresenter.isPresented), aiDraft != nil,
+                        if (showStretchControls || stretchPanelPresenter.isPresented), aiDraft?.supportsRegion == true,
                            !aiFullPreview, aiShowOutline, let metadata = model.metadata {
                             let r = aiRegion ?? AIRegion.center(width: metadata.width, height: metadata.height)
                             let sx = metrics.imageSize.width / CGFloat(max(1, metadata.width))
@@ -2184,7 +2107,7 @@ private struct ImagePageView: View {
     }
 
     private var isSelectingAIRegion: Bool {
-        stretchPanelPresenter.isPresented && aiDraft != nil && !aiFullPreview
+        stretchPanelPresenter.isPresented && aiDraft?.supportsRegion == true && !aiFullPreview
     }
 
     private func sourceSize(for image: CGImage) -> CGSize {

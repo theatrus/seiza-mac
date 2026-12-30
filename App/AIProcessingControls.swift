@@ -167,7 +167,15 @@ struct AIRegionPicker: NSViewRepresentable {
 
 struct AIProcessingControls: View {
     @ObservedObject var model: ImageDocumentModel
-    @Binding var settings: AIProcessing?
+    @Binding var stack: AIProcessingStack?
+    private var settings: AIProcessing? {
+        get { stack?.noise }
+        nonmutating set {
+            var draft = stack ?? AIProcessingStack()
+            draft.noise = newValue
+            stack = draft.enabled
+        }
+    }
     @Binding var region: AIRegion?
     @Binding var fullPreview: Bool
     @Binding var showOutline: Bool
@@ -192,6 +200,8 @@ struct AIProcessingControls: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            AIFileStageControls(tool: .sharpen, stack: $stack)
+            AIFileStageControls(tool: .starless, stack: $stack)
             Toggle("AI Noise Reduction", isOn: selection)
                 .disabled(!AIRestoration.supported)
             if !AIRestoration.supported {
@@ -207,22 +217,45 @@ struct AIProcessingControls: View {
                                 .frame(width: 60)
                             Text("px").foregroundStyle(.secondary)
                         }
-                        Picker("Preview", selection: $fullPreview) {
-                            Text("Selected Rectangle").tag(false)
-                            Text("Full Image").tag(true)
-                        }
-                        if !fullPreview, let image = model.image, let metadata = model.metadata {
-                            rectanglePicker(image, width: metadata.width, height: metadata.height)
-                            Toggle("Show rectangle outline", isOn: $showOutline)
-                        }
                         DisclosureGroup("Model and device", isExpanded: $advanced) {
                             modelControls.padding(.top, 6)
                         }
-                        Button("Save Linear AI FITS…") { exportLinear() }
                         if busy { ProgressView().controlSize(.small) }
                         if let message { Text(message).font(.caption).textSelection(.enabled) }
                     }.padding(.top, 8)
                 }
+            }
+            if let stack, AIRestoration.supported {
+                if stack.supportsRegion {
+                    Picker("Preview", selection: $fullPreview) {
+                        Text("Selected Rectangle").tag(false)
+                        Text("Full Image").tag(true)
+                    }
+                    if !fullPreview, let image = model.image, let metadata = model.metadata {
+                        rectanglePicker(image, width: metadata.width, height: metadata.height)
+                        Toggle("Show rectangle outline", isOn: $showOutline)
+                    }
+                }
+                if stack.starRemoval != nil {
+                    Text(stack.sharpen != nil && stack.noise != nil
+                         ? "Sharpen and Star Removal use the full image. A preview rectangle applies only to noise reduction."
+                         : "Star Removal uses the full image.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if model.isPreviewRendering {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text(model.previewProgress ?? "Updating preview…")
+                    }.font(.caption)
+                } else if let error = model.previewError {
+                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.caption)
+                } else {
+                    ForEach(model.aiNotes, id: \.self) { note in
+                        Text(note)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                AIExportControls(source: model.url, stack: stack)
             }
         }.onChange(of: advanced) { _, open in
             if open {
@@ -339,63 +372,19 @@ struct AIProcessingControls: View {
         }
     }
 
-    private func exportLinear() {
-        guard let settings else { return }
-        let source = model.url
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + "-denoised.fits"
-        panel.allowedContentTypes = [UTType(filenameExtension: "fits") ?? .data]
-        guard panel.runModal() == .OK, let to = panel.url else { return }
-        busy = true
-        Task {
-            do {
-                try await Task.detached {
-                    guard to.resolvingSymlinksInPath().standardizedFileURL != source.resolvingSymlinksInPath().standardizedFileURL else {
-                        throw SeizaCoreError.message("Choose a different file to preserve the source image.")
-                    }
-                    let file = try AIRestoration.shared.prepare(source, settings: settings)
-                    try withExtendedLifetime(file) {
-                        let fm = FileManager.default
-                        let stage = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: to, create: true)
-                        defer { try? fm.removeItem(at: stage) }
-                        let staged = stage.appendingPathComponent("linear.fits")
-                        try fm.copyItem(at: file.url, to: staged)
-                        if fm.fileExists(atPath: to.path) { _ = try fm.replaceItemAt(to, withItemAt: staged) }
-                        else { try fm.moveItem(at: staged, to: to) }
-                    }
-                }.value
-                message = "Saved " + to.lastPathComponent
-            } catch { message = error.localizedDescription }
-            busy = false
-        }
-    }
 }
 
-/// Each window retains the working files independently of the cache and the tool pane.
-final class AIFileDocument: ObservableObject {
-    let result: AIFileResult
-    let layer: AIFileLayer
+/// Holds the selected linear image and its siblings for the duration of a save.
+struct AIFileExport {
+    let image: AIPreparedImage
     let original: URL
-    let stem: String
-    let notes: [String]
-    @Published var savedURL: URL?
 
-    init(result: AIFileResult, layer: AIFileLayer, original: URL, stem: String, notes: [String]) {
-        self.result = result
-        self.layer = layer
-        self.original = original
-        self.stem = stem
-        self.notes = notes
-    }
-
-    var url: URL { result.url(for: layer) }
-    var name: String { savedURL?.lastPathComponent ?? "\(stem)-\(layer.filename)" }
-    var title: String { savedURL == nil ? name + " · Unsaved" : name }
+    private var stem: String { original.deletingPathExtension().lastPathComponent }
 
     func save(to destination: URL, cancel: AICancellation) throws {
         func protectSource() throws {
             guard !StackInputProtection.sameFile(destination, original),
-                  !result.layers.contains(where: { StackInputProtection.sameFile(destination, result.url(for: $0)) })
+                  !StackInputProtection.sameFile(destination, image.url)
             else { throw SeizaCoreError.message("Choose a separate destination to preserve the source image.") }
         }
         try protectSource()
@@ -404,7 +393,7 @@ final class AIFileDocument: ObservableObject {
                                    appropriateFor: destination, create: true)
         defer { try? fm.removeItem(at: directory) }
         let staging = directory.appendingPathComponent("processed.fits")
-        try fm.copyItem(at: url, to: staging)
+        try fm.copyItem(at: image.url, to: staging)
         try cancel.check()
         try protectSource()
         if fm.fileExists(atPath: destination.path) { _ = try fm.replaceItemAt(destination, withItemAt: staging) }
@@ -412,6 +401,9 @@ final class AIFileDocument: ObservableObject {
     }
 
     func saveLayers(in parent: URL, cancel: AICancellation) throws -> URL {
+        guard let result = image.result, result.layers.contains(.starless) else {
+            throw SeizaCoreError.message("Enable Star Removal to save a layer set.")
+        }
         let access = parent.startAccessingSecurityScopedResource()
         defer { if access { parent.stopAccessingSecurityScopedResource() } }
         let fm = FileManager.default
@@ -431,7 +423,7 @@ final class AIFileDocument: ObservableObject {
         }
         try cancel.check()
         try fm.moveItem(at: staging, to: destination)
-        return destination.appendingPathComponent(layer.filename)
+        return destination
     }
 }
 
@@ -473,31 +465,44 @@ final class AIFileOperation: ObservableObject {
     private var generation = UUID()
 }
 
-struct AIFileSaveBar: View {
-    @ObservedObject var document: AIFileDocument
-    @ObservedObject var operation: AIFileOperation
-    let revert: () -> Void
-    let titleChanged: (String) -> Void
+private struct AIExportControls: View {
+    let source: URL
+    let stack: AIProcessingStack
+    @StateObject private var operation = AIFileOperation()
+    @State private var saved: URL?
+    @State private var layerFolder: URL?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(document.title).font(.callout).lineLimit(1).truncationMode(.middle)
-                Spacer()
-                if document.layer == .starless || document.layer == .sharpened {
-                    Button("Revert to Original", action: revert)
-                }
-                if document.layer == .starless {
+                Button("Save Linear AI FITS…") { save(set: false) }
+                if stack.starRemoval != nil {
                     Button("Save FITS Layer Set…") { save(set: true) }
                 }
-                Button("Save FITS As…") { save(set: false) }
-                    .keyboardShortcut("s")
-                    .help("Save the linear result without display adjustments")
-            }.disabled(operation.busy)
-            if let status = operation.status { Text(status).font(.caption).textSelection(.enabled) }
+            }
+            .disabled(operation.busy || (try? stack.validate()) == nil)
+            if operation.busy {
+                Button("Cancel Export") { operation.signal?.cancel() }
+            }
+            if let status = operation.status { Text(status).font(.caption) }
+            if let saved {
+                HStack {
+                    Text("Saved " + saved.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                    if let layerFolder {
+                        Button("Open Layers") {
+                            for layer in AIFileToolSettings(tool: .starless).layers {
+                                NSWorkspace.shared.open([layerFolder.appendingPathComponent(layer.filename)],
+                                                        withApplicationAt: Bundle.main.bundleURL,
+                                                        configuration: .init()) { _, error in
+                                    if let error { DispatchQueue.main.async { operation.status = error.localizedDescription } }
+                                }
+                            }
+                        }
+                    }
+                }.font(.caption)
+            }
         }
-        .padding(10)
-        .onChange(of: document.savedURL) { _, _ in titleChanged(document.title) }
+        .onChange(of: source) { _, _ in operation.reset(); saved = nil }
     }
 
     private func save(set: Bool) {
@@ -507,127 +512,113 @@ struct AIFileSaveBar: View {
             folder.canChooseDirectories = true
             folder.canChooseFiles = false
             folder.prompt = "Save Layers Here"
-            folder.message = "Choose where to create the folder for the FITS layers."
+            folder.message = "Save the four aligned linear layers before noise reduction."
             panel = folder
         } else {
             panel = NSSavePanel()
-            panel.nameFieldStringValue = document.name
+            panel.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + "-" + stack.outputName
             panel.allowedContentTypes = [UTType(filenameExtension: "fits") ?? .data]
         }
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        var settings = stack
+        if set { settings.noise = nil }
+        let request = settings
+        saved = nil
         operation.perform("Saving linear FITS…") { cancel in
-            guard await panel.begin() == .OK, let destination = panel.url else { return }
-            try cancel.check()
-            let saved = try await Task.detached(priority: .userInitiated) {
-                if set { return try document.saveLayers(in: destination, cancel: cancel) }
-                try document.save(to: destination, cancel: cancel)
+            let target = try await Task.detached(priority: .userInitiated) {
+                let image = try AIRestoration.shared.prepareStack(source, settings: request, cancel: cancel)
+                let export = AIFileExport(image: image, original: source)
+                if set { return try export.saveLayers(in: destination, cancel: cancel) }
+                try export.save(to: destination, cancel: cancel)
                 return destination
             }.value
-            document.savedURL = saved
+            saved = target
+            layerFolder = set ? target : nil
         }
     }
 }
 
-struct AIFileToolControls: View {
-    @ObservedObject var model: ImageDocumentModel
-    @ObservedObject var operation: AIFileOperation
-    let editing: Bool
-    let apply: (AIFileResult, [String]) -> Void
-    let close: () -> Void
-    @State private var tool = AIFileTool.starless
-    @State private var defaults = true
-    @State private var cpu = false
-    @State private var halos = 0.0
-    @State private var galaxies = 0.0
-    @State private var stars = 0.46
-    @State private var detail = 0.35
+private struct AIFileStageControls: View {
+    let tool: AIFileTool
+    @Binding var stack: AIProcessingStack?
+    @State private var expanded = true
+    @State private var retained: AIFileToolSettings?
+    @State private var widths = (stars: 0.46, detail: 0.35)
 
-    private var settings: AIFileToolSettings {
-        AIFileToolSettings(tool: tool, backend: cpu ? "cpu" : nil,
-            halos: tool == .starless ? halos : nil, galaxies: tool == .starless ? galaxies : nil,
-            stars: tool == .sharpen && !defaults ? stars : nil, detail: tool == .sharpen && !defaults ? detail : nil)
+    private var current: AIFileToolSettings? {
+        tool == .sharpen ? stack?.sharpen : stack?.starRemoval
+    }
+
+    private func update(_ settings: AIFileToolSettings?) {
+        var draft = stack ?? AIProcessingStack()
+        if tool == .sharpen {
+            draft.sharpen = settings
+        } else {
+            draft.starRemoval = settings
+            if settings == nil { draft.layer = .starless }
+        }
+        stack = draft.enabled
+    }
+
+    private var parameters: Binding<AIFileToolSettings> {
+        Binding(get: { current ?? retained ?? AIFileToolSettings(tool: tool) }, set: update)
+    }
+
+    private var enabled: Binding<Bool> {
+        Binding(get: { current != nil }, set: { on in
+            if let current { retained = current }
+            update(on ? parameters.wrappedValue : nil)
+        })
+    }
+
+    private var defaults: Binding<Bool> {
+        Binding(get: { current?.stars == nil && current?.detail == nil }, set: { on in
+            var next = parameters.wrappedValue
+            if on { widths = (next.stars ?? 0.46, next.detail ?? 0.35) }
+            next.stars = on ? nil : widths.stars
+            next.detail = on ? nil : widths.detail
+            update(next)
+        })
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("Linear Tools").font(.headline)
-                    Spacer()
-                    Button(action: close) { Label("Hide Linear Tools", systemImage: "xmark").labelStyle(.iconOnly) }
-                        .buttonStyle(.plain)
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    Picker("Tool", selection: $tool) {
-                        ForEach(AIFileTool.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
-                    LabeledContent("Model", value: tool.modelName)
-                    Picker("Device", selection: $cpu) {
-                        Text("Automatic").tag(false)
-                        Text("CPU").tag(true)
-                    }
+        Toggle("AI " + tool.title, isOn: enabled).disabled(!AIRestoration.supported)
+        if let current, AIRestoration.supported {
+            DisclosureGroup(tool == .sharpen ? "Sharpen settings" : "Star removal settings", isExpanded: $expanded) {
+                VStack(alignment: .leading, spacing: 9) {
                     if tool == .starless {
-                        amount("Keep halos", value: $halos, range: 0...1)
-                        amount("Keep galaxies", value: $galaxies, range: 0...1)
+                        Picker("Layer", selection: Binding(get: { stack?.layer ?? .starless }, set: { stack?.layer = $0 })) {
+                            ForEach(current.layers, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        amount("Keep halos", parameters.halos, fallback: 0)
+                        amount("Keep galaxies", parameters.galaxies, fallback: 0)
                     } else {
-                        Toggle("Use model defaults", isOn: $defaults)
-                        if !defaults {
-                            amount("Star width", value: $stars, range: 0.01...1)
-                            amount("Detail width", value: $detail, range: 0.01...1)
+                        Toggle("Use model defaults", isOn: defaults)
+                        if !defaults.wrappedValue {
+                            amount("Star width", parameters.stars, fallback: 0.46)
+                            amount("Detail width", parameters.detail, fallback: 0.35)
                         }
                     }
-                    Text(tool == .starless
-                        ? "Apply replaces the view with Starless and opens Stars, Diffraction Spikes and Galaxies separately. Keep controls how much signal stays in Starless. Galaxy separation uses the plate solution and object catalog."
-                        : "Apply sharpens stars and detail using measured star profiles.")
-                    Text("Runs once on the full linear image before Processing. Adjusting controls does not change the image. The model downloads on first use.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                .disabled(operation.busy)
-                HStack {
-                    Button("Apply \(tool.title)") { run() }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(operation.busy || editing || !model.supportsAstronomyProcessing)
-                    if let signal = operation.signal {
-                        ProgressView().controlSize(.small)
-                        Button("Cancel") { signal.cancel() }
+                    DisclosureGroup("Model and device") {
+                        LabeledContent("Model", value: tool.modelName)
+                        Picker("Device", selection: parameters.backend) {
+                            Text("Automatic").tag(nil as String?)
+                            Text("CPU").tag(Optional("cpu"))
+                        }
                     }
-                }
-                if editing { Text("Finish editing in Processing before applying a tool.").font(.caption) }
-                if let status = operation.status, model.fileDocument == nil {
-                    Text(status).font(.caption).textSelection(.enabled)
-                }
-                ForEach(Array((model.fileDocument?.notes ?? []).enumerated()), id: \.offset) { _, note in
-                    Text(note).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                }
-            }.padding(16)
+                }.padding(.top, 8)
+            }
         }
     }
 
-    private func amount(_ title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
-        HStack {
+    private func amount(_ title: String, _ setting: Binding<Double?>, fallback: Double) -> some View {
+        let value = Binding(get: { setting.wrappedValue ?? fallback }, set: { setting.wrappedValue = $0 })
+        let range = tool == .sharpen ? 0.01...1 : 0...1
+        return HStack {
             Text(title).frame(width: 92, alignment: .leading)
             Slider(value: value, in: range, step: 0.01).accessibilityLabel(title)
             Text(value.wrappedValue, format: .percent.precision(.fractionLength(0)))
                 .monospacedDigit().frame(width: 42, alignment: .trailing)
-        }
-    }
-
-    private func run() {
-        let source = model.url
-        let settings = settings
-        let catalog = settings.tool == .starless ? CatalogAccess.resolve() : nil
-        operation.perform("Preparing \(settings.tool.modelName)…") { signal in
-            let (output, notes) = try await Task.detached(priority: .userInitiated) {
-                let access = source.startAccessingSecurityScopedResource()
-                let catalogAccess = catalog?.startAccessingSecurityScopedResource() ?? false
-                defer {
-                    if access { source.stopAccessingSecurityScopedResource() }
-                    if catalogAccess { catalog?.stopAccessingSecurityScopedResource() }
-                }
-                return try AIRestoration.shared.processFile(source, settings: settings,
-                    catalogDirectory: catalog, cancel: signal)
-            }.value
-            try signal.check()
-            apply(output, notes)
         }
     }
 }
