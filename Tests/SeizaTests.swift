@@ -3717,6 +3717,41 @@ final class ColorToolsIntegrationTests: XCTestCase {
 }
 
 final class AIFileToolTests: XCTestCase {
+    @MainActor
+    func testOffCenterDragSelectsSourcePixelsInProcessingPicker() throws {
+        var selected: AIRegion?
+        let picker = Color.black.overlay {
+            GeometryReader { _ in
+                AIRegionPicker(width: 1280, height: 1280) { selected = $0 }
+            }
+        }.frame(width: 160, height: 160)
+        let view = NSHostingView(rootView: picker)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 160, height: 160),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        func findPicker(_ node: NSView) -> AIRegionPicker.Canvas? {
+            if let canvas = node as? AIRegionPicker.Canvas { return canvas }
+            for subview in node.subviews {
+                if let canvas = findPicker(subview) { return canvas }
+            }
+            return nil
+        }
+        let canvas = try XCTUnwrap(findPicker(view))
+        XCTAssertEqual(canvas.bounds.size, CGSize(width: 160, height: 160))
+        let start = NSPoint(x: 40, y: 64), end = NSPoint(x: 96, y: 104)
+        func event(_ kind: NSEvent.EventType, _ point: NSPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: kind, location: canvas.convert(point, to: nil),
+                                             modifierFlags: [], timestamp: 1, windowNumber: window.windowNumber,
+                                             context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        XCTAssertTrue(view.hitTest(view.convert(canvas.convert(start, to: nil), from: nil)) === canvas)
+        canvas.mouseDown(with: try event(.leftMouseDown, start))
+        canvas.mouseDragged(with: try event(.leftMouseDragged, end))
+        canvas.mouseUp(with: try event(.leftMouseUp, end))
+        XCTAssertEqual(selected, AIRegion(x: 320, y: 512, width: 448, height: 320))
+    }
+
     func testAIStackRoundTripsWithoutWritingPreviewGeometryOrEnablingNoise() throws {
         var recipe = FITSImageProcessingConfiguration.default
         let sharpen = AIFileToolSettings(tool: .sharpen, backend: "cpu", stars: 0.42, detail: 0.35)
