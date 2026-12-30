@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct AIProcessing: Codable, Equatable {
@@ -59,11 +60,10 @@ final class AILinearFile: Sendable {
     deinit { try? FileManager.default.removeItem(at: url) }
 }
 
-enum AIFileTool: String, CaseIterable, Sendable {
+enum AIFileTool: String, CaseIterable, Codable, Sendable {
     case sharpen, starless
 
     var title: String { self == .sharpen ? "Sharpen" : "Star Removal" }
-    var suffix: String { self == .sharpen ? "sharpened" : "starless" }
     var modelName: String { self == .sharpen ? "sharpen-v1-s102" : "starless-v1-x74" }
 }
 
@@ -90,7 +90,7 @@ final class AIFileResult: Sendable {
     deinit { try? FileManager.default.removeItem(at: folder) }
 }
 
-struct AIFileToolSettings: Equatable, Sendable {
+struct AIFileToolSettings: Equatable, Codable, Sendable {
     let tool: AIFileTool
     var backend: String? = nil
     var halos: Double? = nil
@@ -131,7 +131,112 @@ struct AIFileToolSettings: Equatable, Sendable {
     }
 }
 
+/// AIRestoration serializes access. Cache entries and open documents have
+/// independent lifetimes, even when several windows share the same result.
+struct AIFileResultCache {
+    let root: URL
+    var budget: UInt64 = 4 << 30
+    var capacity = 12
+    private let fm = FileManager.default
+
+    private struct Manifest: Codable {
+        var digests: [String: String] = [:]
+        let notes: [String]
+    }
+
+    static func digest(_ url: URL, cancel: AICancellation) throws -> String {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var hash = SHA256()
+        while let bytes = try file.read(upToCount: 1 << 20), !bytes.isEmpty {
+            try cancel.check()
+            hash.update(data: bytes)
+        }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func key(sourceDigest: String, fileExtension: String, settings: AIFileToolSettings,
+                    card: String, version: String, backend: String, tile: Int, dependencies: Data) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let fields = ["v1", sourceDigest, fileExtension.lowercased(), settings.tool.modelName,
+                      try encoder.encode(settings).base64EncodedString(), card, version, backend, String(tile),
+                      dependencies.base64EncodedString()]
+        return SHA256.hash(data: try encoder.encode(fields)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func read(_ key: String, layers: [AIFileLayer], cancel: AICancellation) throws -> (AIFileResult, [String])? {
+        let entry = root.appendingPathComponent(key)
+        do {
+            let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: entry.appendingPathComponent("manifest.json")))
+            let output = try AIFileResult(layers: layers)
+            for layer in layers {
+                try cancel.check()
+                let copy = output.url(for: layer)
+                try fm.copyItem(at: entry.appendingPathComponent(layer.filename), to: copy)
+                guard try Self.digest(copy, cancel: cancel) == manifest.digests[layer.filename] else { return nil }
+            }
+            try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: entry.path)
+            return (output, manifest.notes)
+        } catch {
+            try cancel.check()
+            return nil
+        }
+    }
+
+    func store(_ key: String, output: AIFileResult, notes: [String], cancel: AICancellation) throws {
+        let staging = root.appendingPathComponent(".pending-\(UUID())", isDirectory: true)
+        do {
+            guard try bytes(in: output.folder) <= budget else { return }
+            try fm.createDirectory(at: staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            defer { try? fm.removeItem(at: staging) }
+            var manifest = Manifest(notes: notes)
+            for layer in output.layers {
+                try cancel.check()
+                let copy = staging.appendingPathComponent(layer.filename)
+                try fm.copyItem(at: output.url(for: layer), to: copy)
+                manifest.digests[layer.filename] = try Self.digest(copy, cancel: cancel)
+            }
+            try JSONEncoder().encode(manifest).write(to: staging.appendingPathComponent("manifest.json"))
+            try cancel.check()
+            let entry = root.appendingPathComponent(key)
+            try? fm.removeItem(at: entry)
+            try fm.moveItem(at: staging, to: entry)
+            try trim()
+        } catch {
+            // A full or unavailable cache must not discard a completed run.
+            try cancel.check()
+        }
+    }
+
+    private func bytes(in folder: URL) throws -> UInt64 {
+        let files = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])
+        return try files.reduce(0) { try $0 + UInt64($1.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) }
+    }
+
+    private func trim() throws {
+        let entries = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey])
+        func modified(_ entry: URL) -> Date {
+            (try? entry.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        }
+        var remaining = budget
+        var slots = capacity
+        for entry in entries.sorted(by: { modified($0) > modified($1) }) {
+            let name = entry.lastPathComponent
+            if name.hasPrefix(".pending-"), modified(entry).timeIntervalSinceNow < -86400 {
+                try? fm.removeItem(at: entry)
+            }
+            guard name.count == 64, name.allSatisfy(\.isHexDigit) else { continue }
+            let size = try bytes(in: entry)
+            if slots == 0 || size > remaining { try? fm.removeItem(at: entry) }
+            else { remaining -= size; slots -= 1 }
+        }
+    }
+}
+
 final class AIRestoration {
+    private let fileCache = AIFileResultCache(root: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Seiza/FileResults", isDirectory: true))
     static let shared = AIRestoration()
     static var supported: Bool {
         #if arch(arm64)
@@ -150,7 +255,7 @@ final class AIRestoration {
         let latest: Latest
     }
     private struct BlendReport: Decodable { let backend: String }
-    private struct FileStamp: Equatable {
+    private struct FileStamp: Equatable, Encodable {
         let path: String
         let inode, device, bytes: UInt64
         let modified: Date
@@ -273,12 +378,10 @@ final class AIRestoration {
     func processFile(_ source: URL, settings: AIFileToolSettings, catalogDirectory: URL?,
                      cancel: AICancellation) throws -> (AIFileResult, [String]) {
         guard Self.supported else { throw SeizaCoreError.message("AI image processing requires Apple silicon.") }
-        let output = try AIFileResult(layers: settings.layers)
         let tool = settings.tool
         let catalog = try (tool == .starless ? catalogDirectory : nil).map {
             try SeizaCore.catalogStatus(catalogDirectory: $0)
         }
-        let request = try settings.request(output: output, starData: catalog?.starCatalog.path, objects: catalog?.objects.path)
         return try lock.withLock {
             try cancel.check()
             let stamp = try FileStamp(source)
@@ -286,7 +389,8 @@ final class AIRestoration {
                 ?? download(tool.modelName, progress: cancel)
             try cancel.check()
             guard selected.task == tool.rawValue else { throw SeizaCoreError.message("The installed model has the wrong task.") }
-            var openOptions = ["library": try runtimeLibrary().path]
+            let runtime = try runtimeLibrary()
+            var openOptions = ["library": runtime.path]
             openOptions["backend"] = settings.backend
             let options = String(decoding: try JSONEncoder().encode(openOptions), as: UTF8.self)
             var error: UnsafeMutablePointer<CChar>?
@@ -301,6 +405,39 @@ final class AIRestoration {
                 else { seiza_sharpen_model_free(handle) }
             }
             try cancel.check()
+            let provider = tool == .starless
+                ? seiza_starless_model_backend(handle, &error) : seiza_sharpen_model_backend(handle, &error)
+            guard let provider else { throw failure(error) }
+            defer { seiza_string_free(provider) }
+            let tile = tool == .starless ? seiza_starless_model_tile(handle) : seiza_sharpen_model_tile(handle)
+            func dependencies() throws -> Data {
+                let paths: [String?] = [runtime.path, catalog?.starCatalog.path, catalog?.objects.path]
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = .sortedKeys
+                return try encoder.encode(paths.map { path in
+                    try path.map { try FileStamp(URL(fileURLWithPath: $0)) }
+                })
+            }
+            let inputs = try dependencies()
+            func checkInputs() throws {
+                try cancel.check()
+                guard try stamp == FileStamp(source), try inputs == dependencies() else {
+                    throw SeizaCoreError.message("The source, catalog or runtime changed during processing. Apply the tool again.")
+                }
+            }
+            cancel.report("Checking cached FITS files…")
+            let key = try AIFileResultCache.key(sourceDigest: AIFileResultCache.digest(source, cancel: cancel),
+                fileExtension: source.pathExtension, settings: settings, card: selected.cardSha256,
+                version: String(cString: seiza_model_output_version()), backend: String(cString: provider),
+                tile: tile, dependencies: inputs)
+            if let cached = try fileCache.read(key, layers: settings.layers, cancel: cancel) {
+                try checkInputs()
+                cancel.report("Using cached FITS files.")
+                return cached
+            }
+            let output = try AIFileResult(layers: settings.layers)
+            let request = try settings.request(output: output, starData: catalog?.starCatalog.path, objects: catalog?.objects.path)
+            try checkInputs()
             let context = Unmanaged.passUnretained(cancel).toOpaque()
             let progress: SeizaModelProgressCallback = { channel, channels, tile, tiles, context in
                 guard let context else { return }
@@ -319,10 +456,9 @@ final class AIRestoration {
                         progress, cancel.signal, context, errorOut)
                 }
             }
-            try cancel.check()
-            guard try stamp == FileStamp(source) else {
-                throw SeizaCoreError.message("The source changed during processing. Generate a new preview.")
-            }
+            try checkInputs()
+            try fileCache.store(key, output: output, notes: report.notes ?? [], cancel: cancel)
+            try checkInputs()
             return (output, report.notes ?? [])
         }
     }

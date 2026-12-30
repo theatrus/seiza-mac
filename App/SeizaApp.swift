@@ -346,7 +346,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         open([url])
     }
 
-    func open(_ urls: [URL], additionalAccessURLs: [URL] = []) {
+    func open(_ urls: [URL], additionalAccessURLs: [URL] = [], fileDocument: AIFileDocument? = nil) {
         let request = normalizedRoots(from: urls)
         guard let windowKey = request.roots.first else { return }
 
@@ -369,6 +369,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             installViewer(
                 imageURLs: directImages,
                 openedDirectory: directImages.count > 1,
+                fileDocument: fileDocument,
                 exportCoordinator: session.exportCoordinator,
                 editCoordinator: session.editCoordinator,
                 processingClipboardCoordinator: session.processingClipboardCoordinator,
@@ -381,7 +382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         window.setContentSize(NSSize(width: 1120, height: 760))
         window.minSize = NSSize(width: 640, height: 420)
         window.styleMask.insert([.resizable, .titled, .closable, .miniaturizable])
-        window.tabbingMode = .automatic
+        window.tabbingMode = fileDocument == nil ? .automatic : .disallowed
         window.titlebarSeparatorStyle = .none
         NotificationCenter.default.addObserver(
             forName: NSWindow.didBecomeKeyNotification,
@@ -582,6 +583,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         directories: [URL] = [],
         scanIssues: [ImageCollection.ScanIssue] = [],
         collectionName: String? = nil,
+        fileDocument: AIFileDocument? = nil,
         exportCoordinator: ImageExportCoordinator,
         editCoordinator: ImageEditCommandCoordinator,
         processingClipboardCoordinator: ImageProcessingClipboardCoordinator,
@@ -598,8 +600,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             editCoordinator: editCoordinator,
             processingClipboardCoordinator: processingClipboardCoordinator,
             stackCommandCoordinator: stackCommandCoordinator,
+            fileDocument: fileDocument,
             onSelectionChange: { [weak window] selectedURL in
                 window?.title = selectedURL.lastPathComponent
+            },
+            onFileTitle: { [weak window] title in window?.title = title },
+            onOpenLayers: { [weak self, weak window] layers in
+                guard let self, let window, !layers.isEmpty else { return }
+                var point = CGPoint(x: window.frame.minX + 24, y: window.frame.maxY - 24)
+                for layer in layers {
+                    self.open([layer.url], additionalAccessURLs: [layer.original], fileDocument: layer)
+                    if let side = self.documentWindow(for: layer.url) {
+                        point = side.cascadeTopLeft(from: point)
+                    }
+                }
+                window.makeKeyAndOrderFront(nil)
             },
             onDropURLs: { [weak self, weak window] urls in
                 guard let window else { return }
@@ -629,7 +644,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         } else {
             window.contentViewController = NSHostingController(rootView: view)
         }
-        window.title = view.initialImageURL.lastPathComponent
+        window.title = fileDocument?.title ?? view.initialImageURL.lastPathComponent
     }
 
     private func installCollectionLoadingView(for roots: [URL], in window: NSWindow) {

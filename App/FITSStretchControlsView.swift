@@ -64,7 +64,6 @@ struct FITSStretchControlsView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     AIProcessingControls(model: model, settings: $ai, region: $region,
                                          fullPreview: $fullPreview, showOutline: $showOutline)
-                    AIFileToolControls(source: model.url)
                     Divider()
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
@@ -279,7 +278,7 @@ struct FITSStretchControlsView: View {
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 if saveTask != nil { ProgressView("Applying processing…").controlSize(.small) }
-                Button("Save Changes") {
+                Button(model.hasUnsavedFile ? "Apply Changes" : "Save Changes") {
                     saveTask = Task { @MainActor in
                         defer { saveTask = nil }
                         do {

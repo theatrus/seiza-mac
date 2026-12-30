@@ -3729,6 +3729,96 @@ final class AIFileToolTests: XCTestCase {
         XCTAssertEqual(kept, ["halos": 0.25, "galaxies": 1])
         XCTAssertEqual(request["sources"] as? [String: String], ["starData": "/catalog/stars.bin", "objects": "/catalog/objects.bin"])
     }
+
+    func testCacheKeyCoversSourceSettingsModelDeviceAndCatalog() throws {
+        let settings = AIFileToolSettings(tool: .starless, halos: 0.1)
+        func key(source: String = "input", options: AIFileToolSettings? = nil, card: String = "card",
+                 version: String = "1", backend: String = "cpu", catalog: String = "catalog") throws -> String {
+            try AIFileResultCache.key(sourceDigest: source, fileExtension: "fits", settings: options ?? settings,
+                card: card, version: version, backend: backend, tile: 256, dependencies: Data(catalog.utf8))
+        }
+        let first = try key()
+        XCTAssertEqual(first, try key())
+        XCTAssertNotEqual(first, try key(source: "changed"))
+        XCTAssertNotEqual(first, try key(options: .init(tool: .starless, halos: 0.2)))
+        XCTAssertNotEqual(first, try key(options: .init(tool: .sharpen)))
+        XCTAssertNotEqual(first, try key(card: "replacement"))
+        XCTAssertNotEqual(first, try key(version: "2"))
+        XCTAssertNotEqual(first, try key(backend: "coreml-gpu"))
+        XCTAssertNotEqual(first, try key(catalog: "updated"))
+    }
+
+    func testRestartRestoresAllLayersAndNotesButRejectsDamagedSets() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let key = String(repeating: "a", count: 64)
+        let cancel = AICancellation()
+        let layers = AIFileToolSettings(tool: .starless).layers
+        do {
+            let output = try AIFileResult(layers: layers)
+            for item in layers { try Data(item.rawValue.utf8).write(to: output.url(for: item)) }
+            try AIFileResultCache(root: root).store(key, output: output, notes: ["no objects"], cancel: cancel)
+        }
+        let next = AIFileResultCache(root: root)
+        let (loaded, notes) = try XCTUnwrap(next.read(key, layers: layers, cancel: cancel))
+        XCTAssertEqual(notes, ["no objects"])
+        for item in layers {
+            XCTAssertEqual(try Data(contentsOf: loaded.url(for: item)), Data(item.rawValue.utf8))
+        }
+        let spikes = root.appendingPathComponent(key).appendingPathComponent("diffraction-spikes.fits")
+        try Data("broken".utf8).write(to: spikes)
+        XCTAssertNil(try next.read(key, layers: layers, cancel: cancel))
+        try FileManager.default.removeItem(at: spikes)
+        XCTAssertNil(try next.read(key, layers: layers, cancel: cancel))
+        XCTAssertEqual(try Data(contentsOf: loaded.url(for: .spikes)), Data("spikes".utf8))
+    }
+
+    func testEvictionLeavesAnOpenLayerSaveableAndProtectsTheOriginal() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let cache = AIFileResultCache(root: root, capacity: 1)
+        let first = String(repeating: "a", count: 64), second = String(repeating: "b", count: 64)
+        let cancel = AICancellation()
+        let original = root.appendingPathComponent("M31.fits")
+        let document: AIFileDocument
+        do {
+            let result = try AIFileResult(layers: AIFileToolSettings(tool: .starless).layers)
+            for item in result.layers { try Data(item.rawValue.utf8).write(to: result.url(for: item)) }
+            try cache.store(first, output: result, notes: [], cancel: cancel)
+            try fm.setAttributes([.modificationDate: Date.distantPast], ofItemAtPath: root.appendingPathComponent(first).path)
+            document = AIFileDocument(result: result, layer: .spikes, original: original, stem: "M31", notes: [])
+            try cache.store(second, output: result, notes: [], cancel: cancel)
+        }
+        XCTAssertFalse(fm.fileExists(atPath: root.appendingPathComponent(first).path))
+        XCTAssertTrue(fm.fileExists(atPath: root.appendingPathComponent(second).path))
+        try Data("input".utf8).write(to: original)
+        XCTAssertEqual(document.title, "M31-diffraction-spikes.fits · Unsaved")
+        XCTAssertThrowsError(try document.save(to: original, cancel: cancel))
+        let target = root.appendingPathComponent(document.name)
+        try document.save(to: target, cancel: cancel)
+        document.savedURL = target
+        XCTAssertEqual(document.title, "M31-diffraction-spikes.fits")
+        XCTAssertEqual(try Data(contentsOf: target), Data("spikes".utf8))
+        XCTAssertEqual(try Data(contentsOf: original), Data("input".utf8))
+    }
+
+    func testCanceledIncompleteAndOversizedRunsDoNotEnterTheCache() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let key = String(repeating: "a", count: 64)
+        let output = try AIFileResult(layers: [.sharpened])
+        let cache = AIFileResultCache(root: root)
+        try cache.store(key, output: output, notes: [], cancel: AICancellation())
+        try Data("sharpened".utf8).write(to: output.url(for: .sharpened))
+        let cancelled = AICancellation()
+        cancelled.cancel()
+        XCTAssertThrowsError(try cache.store(key, output: output, notes: [], cancel: cancelled))
+        try AIFileResultCache(root: root, budget: 3).store(key, output: output, notes: [], cancel: AICancellation())
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: root.path).isEmpty)
+    }
 }
 
 final class DenoiseProcessingTests: XCTestCase {

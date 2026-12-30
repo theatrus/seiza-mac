@@ -371,9 +371,168 @@ struct AIProcessingControls: View {
     }
 }
 
+/// Each window retains the working files independently of the cache and the tool pane.
+final class AIFileDocument: ObservableObject {
+    let result: AIFileResult
+    let layer: AIFileLayer
+    let original: URL
+    let stem: String
+    let notes: [String]
+    @Published var savedURL: URL?
+
+    init(result: AIFileResult, layer: AIFileLayer, original: URL, stem: String, notes: [String]) {
+        self.result = result
+        self.layer = layer
+        self.original = original
+        self.stem = stem
+        self.notes = notes
+    }
+
+    var url: URL { result.url(for: layer) }
+    var name: String { savedURL?.lastPathComponent ?? "\(stem)-\(layer.filename)" }
+    var title: String { savedURL == nil ? name + " · Unsaved" : name }
+
+    func save(to destination: URL, cancel: AICancellation) throws {
+        func protectSource() throws {
+            guard !StackInputProtection.sameFile(destination, original),
+                  !result.layers.contains(where: { StackInputProtection.sameFile(destination, result.url(for: $0)) })
+            else { throw SeizaCoreError.message("Choose a separate destination to preserve the source image.") }
+        }
+        try protectSource()
+        let fm = FileManager.default
+        let directory = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                   appropriateFor: destination, create: true)
+        defer { try? fm.removeItem(at: directory) }
+        let staging = directory.appendingPathComponent("processed.fits")
+        try fm.copyItem(at: url, to: staging)
+        try cancel.check()
+        try protectSource()
+        if fm.fileExists(atPath: destination.path) { _ = try fm.replaceItemAt(destination, withItemAt: staging) }
+        else { try fm.moveItem(at: staging, to: destination) }
+    }
+
+    func saveLayers(in parent: URL, cancel: AICancellation) throws -> URL {
+        let access = parent.startAccessingSecurityScopedResource()
+        defer { if access { parent.stopAccessingSecurityScopedResource() } }
+        let fm = FileManager.default
+        let staging = parent.appendingPathComponent(".seiza-layers-\(UUID())", isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: staging) }
+        for item in result.layers {
+            try cancel.check()
+            try fm.copyItem(at: result.url(for: item), to: staging.appendingPathComponent(item.filename))
+        }
+        let name = stem + "-star-removal"
+        var destination = parent.appendingPathComponent(name, isDirectory: true)
+        var number = 2
+        while fm.fileExists(atPath: destination.path) {
+            destination = parent.appendingPathComponent("\(name) \(number)", isDirectory: true)
+            number += 1
+        }
+        try cancel.check()
+        try fm.moveItem(at: staging, to: destination)
+        return destination.appendingPathComponent(layer.filename)
+    }
+}
+
+@MainActor
+final class AIFileOperation: ObservableObject {
+    @Published var signal: AICancellation?
+    @Published var status: String?
+    var busy: Bool { signal != nil }
+
+    func reset() {
+        signal?.cancel()
+        signal = nil
+        status = nil
+    }
+
+    func perform(_ message: String, work: @escaping (AICancellation) async throws -> Void) {
+        guard !busy else { return }
+        status = message
+        let id = UUID()
+        generation = id
+        let cancel = AICancellation { [weak self] text in
+            DispatchQueue.main.async {
+                if self?.generation == id, self?.busy == true { self?.status = text }
+            }
+        }
+        signal = cancel
+        Task {
+            defer { if signal === cancel { signal = nil } }
+            do {
+                try await work(cancel)
+                if signal === cancel { status = nil }
+            } catch {
+                guard signal === cancel else { return }
+                status = error is CancellationError ? "Canceled." : error.localizedDescription
+            }
+        }
+    }
+
+    private var generation = UUID()
+}
+
+struct AIFileSaveBar: View {
+    @ObservedObject var document: AIFileDocument
+    @ObservedObject var operation: AIFileOperation
+    let revert: () -> Void
+    let titleChanged: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(document.title).font(.callout).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                if document.layer == .starless || document.layer == .sharpened {
+                    Button("Revert to Original", action: revert)
+                }
+                if document.layer == .starless {
+                    Button("Save FITS Layer Set…") { save(set: true) }
+                }
+                Button("Save FITS As…") { save(set: false) }
+                    .keyboardShortcut("s")
+                    .help("Save the linear result without display adjustments")
+            }.disabled(operation.busy)
+            if let status = operation.status { Text(status).font(.caption).textSelection(.enabled) }
+        }
+        .padding(10)
+        .onChange(of: document.savedURL) { _, _ in titleChanged(document.title) }
+    }
+
+    private func save(set: Bool) {
+        let panel: NSSavePanel
+        if set {
+            let folder = NSOpenPanel()
+            folder.canChooseDirectories = true
+            folder.canChooseFiles = false
+            folder.prompt = "Save Layers Here"
+            folder.message = "Choose where to create the folder for the FITS layers."
+            panel = folder
+        } else {
+            panel = NSSavePanel()
+            panel.nameFieldStringValue = document.name
+            panel.allowedContentTypes = [UTType(filenameExtension: "fits") ?? .data]
+        }
+        operation.perform("Saving linear FITS…") { cancel in
+            guard await panel.begin() == .OK, let destination = panel.url else { return }
+            try cancel.check()
+            let saved = try await Task.detached(priority: .userInitiated) {
+                if set { return try document.saveLayers(in: destination, cancel: cancel) }
+                try document.save(to: destination, cancel: cancel)
+                return destination
+            }.value
+            document.savedURL = saved
+        }
+    }
+}
+
 struct AIFileToolControls: View {
-    let source: URL
-    @State private var expanded = false
+    @ObservedObject var model: ImageDocumentModel
+    @ObservedObject var operation: AIFileOperation
+    let editing: Bool
+    let apply: (AIFileResult, [String]) -> Void
+    let close: () -> Void
     @State private var tool = AIFileTool.starless
     @State private var defaults = true
     @State private var cpu = false
@@ -381,82 +540,65 @@ struct AIFileToolControls: View {
     @State private var galaxies = 0.0
     @State private var stars = 0.46
     @State private var detail = 0.35
-    @State private var cancel: AICancellation?
-    @State private var result: AIFileResult?
-    @State private var previews: [AIFileLayer: CGImage] = [:]
-    @State private var layer = AIFileLayer.starless
-    @State private var status: String?
-    @State private var notes: [String] = []
 
     private var settings: AIFileToolSettings {
         AIFileToolSettings(tool: tool, backend: cpu ? "cpu" : nil,
             halos: tool == .starless ? halos : nil, galaxies: tool == .starless ? galaxies : nil,
-            stars: defaults ? nil : stars, detail: defaults ? nil : detail)
+            stars: tool == .sharpen && !defaults ? stars : nil, detail: tool == .sharpen && !defaults ? detail : nil)
     }
 
     var body: some View {
-        DisclosureGroup("AI Sharpen and Star Removal", isExpanded: $expanded) {
-            VStack(alignment: .leading, spacing: 8) {
-                if AIRestoration.supported {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Picker("Tool", selection: $tool) {
-                            ForEach(AIFileTool.allCases, id: \.self) { Text($0.title).tag($0) }
-                        }
-                        LabeledContent("Model", value: tool.modelName)
-                        Picker("Device", selection: $cpu) {
-                            Text("Automatic").tag(false)
-                            Text("CPU").tag(true)
-                        }
-                        if tool == .starless {
-                            amount("Keep halos", value: $halos, range: 0...1)
-                            amount("Keep galaxies", value: $galaxies, range: 0...1)
-                        } else {
-                            Toggle("Use model defaults", isOn: $defaults)
-                            if !defaults {
-                                amount("Star width", value: $stars, range: 0.01...1)
-                                amount("Detail width", value: $detail, range: 0.01...1)
-                            }
-                        }
-                        Text(tool == .starless
-                            ? "Splits the full linear image into four layers. Galaxy separation uses the plate solution in the file and your object catalog. Keep controls how much signal stays in the starless layer."
-                            : "Sharpens the full linear image using its measured star profiles.")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Text("The model downloads on first use.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    .disabled(cancel != nil)
-                    .onChange(of: settings) { _, _ in clearResult() }
-                    HStack {
-                        Button(tool == .starless ? "Split Layers" : "Preview Sharpening") { run() }.disabled(cancel != nil)
-                        Button(tool == .starless ? "Save FITS Layer Set…" : "Save Sharpened FITS…") {
-                            save()
-                        }.disabled(result == nil || cancel != nil)
-                        if let cancel { Button("Cancel") { cancel.cancel() } }
-                    }
-                    if let result, result.layers.count > 1 {
-                        Picker("Preview layer", selection: $layer) {
-                            ForEach(result.layers, id: \.self) { Text($0.title).tag($0) }
-                        }
-                    }
-                    if let preview = previews[layer] {
-                        Image(decorative: preview, scale: 1).resizable().scaledToFit()
-                            .frame(maxHeight: 220).accessibilityLabel("\(layer.title) preview")
-                    } else if result != nil {
-                        Text("Preview unavailable for this layer.").font(.caption).foregroundStyle(.secondary)
-                    }
-                    if cancel != nil { ProgressView().controlSize(.small) }
-                    if let status { Text(status).font(.caption).textSelection(.enabled) }
-                    ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
-                        Text(note).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                    }
-                } else {
-                    Text("Requires Apple silicon.").font(.caption).foregroundStyle(.secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Linear Tools").font(.headline)
+                    Spacer()
+                    Button(action: close) { Label("Hide Linear Tools", systemImage: "xmark").labelStyle(.iconOnly) }
+                        .buttonStyle(.plain)
                 }
-            }.padding(.top, 8)
-        }
-        .onDisappear {
-            cancel?.cancel()
-            clearResult()
+                VStack(alignment: .leading, spacing: 10) {
+                    Picker("Tool", selection: $tool) {
+                        ForEach(AIFileTool.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    LabeledContent("Model", value: tool.modelName)
+                    Picker("Device", selection: $cpu) {
+                        Text("Automatic").tag(false)
+                        Text("CPU").tag(true)
+                    }
+                    if tool == .starless {
+                        amount("Keep halos", value: $halos, range: 0...1)
+                        amount("Keep galaxies", value: $galaxies, range: 0...1)
+                    } else {
+                        Toggle("Use model defaults", isOn: $defaults)
+                        if !defaults {
+                            amount("Star width", value: $stars, range: 0.01...1)
+                            amount("Detail width", value: $detail, range: 0.01...1)
+                        }
+                    }
+                    Text(tool == .starless
+                        ? "Apply replaces the view with Starless and opens Stars, Diffraction Spikes and Galaxies separately. Keep controls how much signal stays in Starless. Galaxy separation uses the plate solution and object catalog."
+                        : "Apply sharpens stars and detail using measured star profiles.")
+                    Text("Runs once on the full linear image before Processing. Adjusting controls does not change the image. The model downloads on first use.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .disabled(operation.busy)
+                HStack {
+                    Button("Apply \(tool.title)") { run() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(operation.busy || editing || !model.supportsAstronomyProcessing)
+                    if let signal = operation.signal {
+                        ProgressView().controlSize(.small)
+                        Button("Cancel") { signal.cancel() }
+                    }
+                }
+                if editing { Text("Finish editing in Processing before applying a tool.").font(.caption) }
+                if let status = operation.status, model.fileDocument == nil {
+                    Text(status).font(.caption).textSelection(.enabled)
+                }
+                ForEach(Array((model.fileDocument?.notes ?? []).enumerated()), id: \.offset) { _, note in
+                    Text(note).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+            }.padding(16)
         }
     }
 
@@ -469,136 +611,23 @@ struct AIFileToolControls: View {
         }
     }
 
-    private func clearResult() {
-        result = nil
-        previews = [:]
-        notes = []
-        status = nil
-    }
-
     private func run() {
-        clearResult()
-        let source = source
+        let source = model.url
         let settings = settings
         let catalog = settings.tool == .starless ? CatalogAccess.resolve() : nil
-        let signal = AICancellation { message in
-            DispatchQueue.main.async { if cancel != nil { status = message } }
-        }
-        cancel = signal
-        status = "Preparing \(settings.tool.modelName)…"
-        Task {
-            defer { cancel = nil }
-            do {
-                let (output, images, inputNotes) = try await Task.detached(priority: .userInitiated) {
-                    let access = source.startAccessingSecurityScopedResource()
-                    let catalogAccess = catalog?.startAccessingSecurityScopedResource() ?? false
-                    defer {
-                        if access { source.stopAccessingSecurityScopedResource() }
-                        if catalogAccess { catalog?.stopAccessingSecurityScopedResource() }
-                    }
-                    let (output, notes) = try AIRestoration.shared.processFile(source, settings: settings,
-                        catalogDirectory: catalog, cancel: signal)
-                    var images: [AIFileLayer: CGImage] = [:]
-                    for item in output.layers {
-                        try signal.check()
-                        images[item] = try? SeizaCore.render(url: output.url(for: item), maxDimension: 640).image
-                    }
-                    return (output, images, notes)
-                }.value
-                try signal.check()
-                result = output
-                previews = images
-                layer = settings.tool == .starless ? .starless : .sharpened
-                notes = inputNotes
-                status = settings.tool == .starless ? "\(output.layers.count) aligned FITS layers ready to save." : "Sharpened FITS ready to save."
-            } catch {
-                do { try signal.check(); status = error.localizedDescription }
-                catch { status = "Processing canceled." }
-            }
-        }
-    }
-
-    private func save() {
-        guard let result else { return }
-        if tool == .starless {
-            saveLayers(result)
-            return
-        }
-        let source = source
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + "-\(tool.suffix).fits"
-        panel.allowedContentTypes = [UTType(filenameExtension: "fits") ?? .data]
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
-        let signal = AICancellation()
-        cancel = signal
-        status = "Saving linear FITS…"
-        Task {
-            defer { cancel = nil }
-            do {
-                try await Task.detached(priority: .userInitiated) {
-                    func protectSource() throws {
-                        guard !StackInputProtection.sameFile(destination, source) else {
-                            throw SeizaCoreError.message("Choose a separate destination to preserve the source image.")
-                        }
-                    }
-                    try protectSource()
-                    let fm = FileManager.default
-                    let directory = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask,
-                                               appropriateFor: destination, create: true)
-                    defer { try? fm.removeItem(at: directory) }
-                    let staging = directory.appendingPathComponent("processed.fits")
-                    try fm.copyItem(at: result.url(for: .sharpened), to: staging)
-                    try signal.check()
-                    try protectSource()
-                    if fm.fileExists(atPath: destination.path) { _ = try fm.replaceItemAt(destination, withItemAt: staging) }
-                    else { try fm.moveItem(at: staging, to: destination) }
-                }.value
-                status = "Saved \(destination.lastPathComponent)."
-            } catch {
-                status = error is CancellationError ? "Save canceled." : error.localizedDescription
-            }
-        }
-    }
-
-    private func saveLayers(_ result: AIFileResult) {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.prompt = "Save Layers Here"
-        panel.message = "Choose where to create the folder for the FITS layers."
-        guard panel.runModal() == .OK, let parent = panel.url else { return }
-        let name = source.deletingPathExtension().lastPathComponent + "-star-removal"
-        let signal = AICancellation()
-        cancel = signal
-        status = "Saving FITS layers…"
-        Task {
-            defer { cancel = nil }
-            do {
-                let destination = try await Task.detached(priority: .userInitiated) {
-                    let access = parent.startAccessingSecurityScopedResource()
-                    defer { if access { parent.stopAccessingSecurityScopedResource() } }
-                    let fm = FileManager.default
-                    let staging = parent.appendingPathComponent(".seiza-layers-\(UUID())", isDirectory: true)
-                    try fm.createDirectory(at: staging, withIntermediateDirectories: false)
-                    defer { try? fm.removeItem(at: staging) }
-                    for item in result.layers {
-                        try signal.check()
-                        try fm.copyItem(at: result.url(for: item), to: staging.appendingPathComponent(item.filename))
-                    }
-                    var destination = parent.appendingPathComponent(name, isDirectory: true)
-                    var number = 2
-                    while fm.fileExists(atPath: destination.path) {
-                        destination = parent.appendingPathComponent("\(name) \(number)", isDirectory: true)
-                        number += 1
-                    }
-                    try signal.check()
-                    try fm.moveItem(at: staging, to: destination)
-                    return destination
-                }.value
-                status = "Saved \(result.layers.count) layers in \(destination.path)."
-            } catch {
-                status = error is CancellationError ? "Save canceled." : error.localizedDescription
-            }
+        operation.perform("Preparing \(settings.tool.modelName)…") { signal in
+            let (output, notes) = try await Task.detached(priority: .userInitiated) {
+                let access = source.startAccessingSecurityScopedResource()
+                let catalogAccess = catalog?.startAccessingSecurityScopedResource() ?? false
+                defer {
+                    if access { source.stopAccessingSecurityScopedResource() }
+                    if catalogAccess { catalog?.stopAccessingSecurityScopedResource() }
+                }
+                return try AIRestoration.shared.processFile(source, settings: settings,
+                    catalogDirectory: catalog, cancel: signal)
+            }.value
+            try signal.check()
+            apply(output, notes)
         }
     }
 }

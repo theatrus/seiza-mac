@@ -202,6 +202,8 @@ final class ImageDocumentModel: ObservableObject {
     }
 
     let url: URL
+    let fileDocument: AIFileDocument?
+    var hasUnsavedFile: Bool { fileDocument != nil && fileDocument?.savedURL == nil }
     @Published var processingNotice: String?
     private var restoringRecipe = false
     @Published private(set) var frameProbe: CalibrationFrameProbe?
@@ -260,12 +262,14 @@ final class ImageDocumentModel: ObservableObject {
         processingConfiguration: FITSImageProcessingConfiguration? = nil,
         stretchHistory carriedStretchHistory: FITSStretchHistory? = nil,
         linearProcessingHistory carriedLinearProcessingHistory: FITSLinearProcessingHistory? = nil,
-        previousFrame: PreviousImageCache.Frame? = nil
+        previousFrame: PreviousImageCache.Frame? = nil,
+        fileDocument: AIFileDocument? = nil
     ) {
         self.url = url
+        self.fileDocument = fileDocument
         var saved: FITSImageProcessingConfiguration?
         var readError: String?
-        if ImageCollection.isStackableImage(url) {
+        if fileDocument == nil, ImageCollection.isStackableImage(url) {
             do {
                 saved = try ProcessingRecipe.read(for: url)
                 if saved?.ai != nil && !AIRestoration.supported {
@@ -521,6 +525,8 @@ final class ImageDocumentModel: ObservableObject {
 
     /// The only document action that creates or replaces a processing sidecar.
     @MainActor func saveProcessing() {
+        guard !hasUnsavedFile else { return }
+        let url = fileDocument?.savedURL ?? self.url
         do { try ProcessingRecipe(processingConfiguration).save(beside: url) }
         catch let error as NSError where error.domain == NSCocoaErrorDomain &&
             [NSFileWriteNoPermissionError, NSFileReadNoPermissionError].contains(error.code) {
