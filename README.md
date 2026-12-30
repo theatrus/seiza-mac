@@ -8,7 +8,7 @@ objects in it. Turn a finished image into a camera tour with depth, motion, and
 titles. Image processing and video encoding run locally; optional online
 stellar-distance lookup sends sky coordinates to astronomical catalogues.
 
-[**Download Seiza Desktop for Mac 0.11.6**](https://github.com/theatrus/seiza-mac/releases/download/v0.11.6/Seiza-0.11.6-universal.dmg) · [Release notes and other downloads](https://github.com/theatrus/seiza-mac/releases/latest)
+[**Download Seiza Desktop for Mac 0.11.7**](https://github.com/theatrus/seiza-mac/releases/download/v0.11.7/Seiza-0.11.7-universal.dmg) · [Release notes and other downloads](https://github.com/theatrus/seiza-mac/releases/latest)
 
 [Seiza Desktop website](https://seiza.fyi/#desktop-downloads) · [Desktop release notes](https://seiza.fyi/releases) · [Core, CLI, and libraries](https://github.com/theatrus/seiza) ·
 [Seiza Desktop for Windows](https://github.com/theatrus/seiza-win) ·
@@ -50,6 +50,13 @@ If calibration is incomplete, the default stops and explains what needs attentio
 Plate solving and sky-panel analysis are optional, including for mosaics.
 
 ![The Stack tab shows selected lights, automatic calibration and the Stack action](docs/images/stacking-calibration/direct-stack.jpg)
+
+## New in 0.11.7
+
+Preview sharpening and star removal in a rectangle, switch layers, and
+[choose which FITS files to save](#save-linear-fits-outputs). These tools
+share the [Processing editor](#sharpen-and-star-removal) with noise reduction
+on Apple silicon. See the [0.11.7 release notes](docs/releases/v0.11.7.md).
 
 ## New in 0.11.6
 
@@ -146,6 +153,8 @@ Seiza downloads each model on first use and runs it locally.
 3. With Star Removal on, switch **Output** between **Starless**, **Stars**,
    **Diffraction Spikes**, and **Galaxies**. Outside the rectangle, you see
    the image that went into Star Removal.
+
+<img src="docs/images/processing/preview-controls.png" width="430" alt="Processing with AI Star Removal enabled, Stars selected as the output and a rectangle drawn over the preview">
 
 You can [export FITS files](#save-linear-fits-outputs) directly from the preview.
 **Save Changes** applies the settings to the whole image and writes a recipe
@@ -585,7 +594,7 @@ and refits the whole frame as its window changes size.
 
 ## Download
 
-[**Download Seiza Desktop for Mac 0.11.6**](https://github.com/theatrus/seiza-mac/releases/download/v0.11.6/Seiza-0.11.6-universal.dmg), open it, and drag `Seiza.app` to Applications.
+[**Download Seiza Desktop for Mac 0.11.7**](https://github.com/theatrus/seiza-mac/releases/download/v0.11.7/Seiza-0.11.7-universal.dmg), open it, and drag `Seiza.app` to Applications.
 
 Or install with [Homebrew](https://brew.sh) from the
 [theatrus/homebrew-seiza tap](https://github.com/theatrus/homebrew-seiza):
