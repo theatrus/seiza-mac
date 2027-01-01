@@ -406,11 +406,11 @@ enum MosaicAnchor {
 
     static func prepareOptions(_ request: ImageStackRequest, inputs: [URL],
                                cancellation: ImageStackCancellation, report: (String) -> Void) throws -> PreparedMosaicOptions {
-        guard request.canLearnMosaicDefects else {
+        guard request.canLearnDefects else {
             return PreparedMosaicOptions(json: String(decoding: try request.options.jsonData, as: UTF8.self), defectNote: nil)
         }
         report("Learning sensor defects from dithered lights…")
-        let learned = try StackNativeOpener.learnMosaicDefects(paths: inputs.map(\.path),
+        let learned = try StackNativeOpener.learnDefects(paths: inputs.map(\.path),
             options: request.options, calibration: request.calibration, cancellation: cancellation)
         return PreparedMosaicOptions(json: learned.optionsJSON, defectNote: learned.note)
     }

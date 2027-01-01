@@ -124,6 +124,14 @@ VNG demosaicing, normal Bayer integration, and no hot/dead pixel suppression.
   little coverage. Demosaicing still supplies registration and normalization.
 - **Suppress hot and dead pixels** replaces isolated outliers after calibration
   and before demosaicing, with separate low and high sigma limits.
+- **Learn sensor defects from dithered lights** finds pixels that stay hot or
+  dead while the stars move between lights, then repairs them in every light
+  before demosaicing and registration. Use it when you dithered but have no
+  master dark. It needs at least three lights per stack, and is unavailable
+  with a master dark or automatic calibration. It is off by default for a
+  fixed reference and on for an expanded mosaic, where it is under
+  **Registration and Canvas Limits**. Leave it off for undithered lights. Live
+  stacking does not offer it.
 
 **Remove transients after stacking** remains on by default. Progress now covers
 all three rejection passes. The core caches prepared frames on disk where
