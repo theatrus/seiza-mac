@@ -146,6 +146,8 @@ struct ImageStackOptions: Equatable, Sendable {
     // An automatic limit is resolved as each expanded mosaic is planned.
     var maximumCanvasMegasamples: Int?
     var learnsMosaicDefects = true
+    /// Fixed-reference stacks only. Not part of `jsonData`, so live checkpoints stay resumable.
+    var learnsFixedDefects = false
     var matchesMosaicBackgrounds = false
     var correctsMosaicGradient = false
 
@@ -584,7 +586,7 @@ struct StackChannelReferenceSelection: Decodable, Sendable {
 /// The caller owns the returned handle. An external alignment image opens an
 /// empty accumulator; its selected channel light must be pushed first.
 enum StackNativeOpener {
-    static func learnMosaicDefects(
+    static func learnDefects(
         paths: [String], options: ImageStackOptions, calibration: ImageStackCalibration,
         cancellation: ImageStackCancellation
     ) throws -> (optionsJSON: String, note: String) {
@@ -984,9 +986,18 @@ struct ImageStackRequest: Sendable {
     /// plans this stack on its own canvas.
     let sharedCanvasKey: String?
 
-    var canLearnMosaicDefects: Bool {
-        options.canvasMode == .expanded && options.learnsMosaicDefects && inputs.count >= 3
+    /// Fewest lights that can tell a sensor defect from the sky.
+    static let minimumDefectLights = 3
+
+    /// A dark already removes hot pixels, and only raw lights still have them
+    /// where the sensor put them.
+    private var wantsLearnedDefects: Bool {
+        (options.canvasMode == .expanded ? options.learnsMosaicDefects : options.learnsFixedDefects)
             && libraryPlan == nil && calibration.dark == nil && !inputsArePrestacked
+    }
+
+    var canLearnDefects: Bool {
+        wantsLearnedDefects && inputs.count >= Self.minimumDefectLights
     }
 
     var protectedSources: [URL] {
@@ -1024,6 +1035,11 @@ struct ImageStackRequest: Sendable {
     func validate() throws {
         guard inputs.count >= 2 else {
             throw ImageStackError.invalidRequest("Choose at least two images to stack.")
+        }
+        // Mosaics learn by default, so a short one just skips it. A fixed
+        // stack learns only when asked to.
+        if options.canvasMode == .fixed, wantsLearnedDefects, !canLearnDefects {
+            throw ImageStackError.invalidRequest("Learning sensor defects needs at least three dithered lights.")
         }
         if options.canvasMode == .expanded, referenceImage != nil {
             throw ImageStackError.invalidRequest("Expanded mosaics cannot use a shared fixed alignment image.")
@@ -1263,7 +1279,6 @@ enum ImageStackEngine {
         ))
 
         if let plan = request.libraryPlan { try CalibrationLibraryService.verify(plan.review.sources) }
-        let optionsJSON = String(decoding: try request.options.jsonData, as: UTF8.self)
         var errorPointer: UnsafeMutablePointer<CChar>?
         let expanded = request.options.canvasMode == .expanded
         var orderedInputs = request.inputs
@@ -1282,6 +1297,7 @@ enum ImageStackEngine {
                 : "Aligning channel reference to shared image (up to \(candidates.count) candidates)…",
             completedFrames: 0, totalFrames: request.inputs.count, acceptedFrames: 0, rejectedFrames: 0)) }
         var canvasNote: String?
+        var defectNote: String?
         var planned: MosaicOpening?
         let opened: (handle: OpaquePointer, selection: StackChannelReferenceSelection?)
         if expanded {
@@ -1327,8 +1343,14 @@ enum ImageStackEngine {
             guard let selected else { throw ImageStackError.core(failures.joined(separator: "\n")) }
             opened = selected
         } else {
+            let prepared = try MosaicAnchor.prepareOptions(request, inputs: request.inputs,
+                cancellation: cancellation) { message in
+                progress(ImageStackProgress(phase: .preparing, message: message, completedFrames: 0,
+                    totalFrames: request.inputs.count, acceptedFrames: 0, rejectedFrames: 0))
+            }
+            defectNote = prepared.defectNote
             opened = try StackNativeOpener.open(candidates: candidates.map(\.path),
-                referenceImagePath: request.referenceImage?.path, optionsJSON: optionsJSON,
+                referenceImagePath: request.referenceImage?.path, optionsJSON: prepared.json,
                 calibration: request.calibration)
         }
         var liveStacker: OpaquePointer? = opened.handle
@@ -1347,9 +1369,9 @@ enum ImageStackEngine {
         let chosen = URL(fileURLWithPath: opened.selection?.channelReferencePath ?? candidates[0].path)
         if !expanded { orderedInputs = [chosen] + request.inputs.filter { $0.path != chosen.path } }
         let initialCount = !expanded && request.referenceImage == nil ? 1 : 0
-        let referenceNote = canvasNote ?? opened.selection.map { selection in
+        let referenceNote = canvasNote ?? MosaicAnchor.join(opened.selection.map { selection in
             "Alignment image: \(request.referenceImage!.lastPathComponent). " + selection.summary
-        }
+        }, defectNote)
         var dispositions: [ImageStackDisposition] = []
         var unreadableFrames = 0
         let snrDepths = expanded ? nil : StackSnrMeasurementSchedule.depths(
@@ -1939,6 +1961,9 @@ struct ImageStackWorkflowView: View {
     private var protectedSources: [URL] { urls + importedSources + allAccessURLs + providedCalibration }
     private var lightURLs: [URL] { importedFrames?.lights ?? [] }
     private var usesPrestackedPanels: Bool { importedFrames?.kind == .panels }
+    private var canLearnSensorDefects: Bool {
+        !usesPrestackedPanels && calibrationSource != .automatic && calibration.dark == nil
+    }
     private var usesDefaultMosaicReference: Bool { options.canvasMode == .expanded }
     let onComplete: (ImageStackBatchResult) -> Void
 
@@ -2420,6 +2445,13 @@ struct ImageStackWorkflowView: View {
 
                     Section("Stack") {
                         StackProcessingOptionsView(options: $options)
+                        if options.canvasMode == .fixed {
+                            Toggle("Learn sensor defects from dithered lights", isOn: $options.learnsFixedDefects)
+                                .disabled(!canLearnSensorDefects)
+                                .accessibilityIdentifier("stack.learnDefects")
+                            Text("Finds hot and dead pixels that stay put while the stars move, and repairs them in every light. Needs at least three dithered lights and no master dark or automatic calibration.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         Picker("Normalization", selection: $options.normalization) {
                             ForEach(StackNormalizationMode.allCases) { mode in
                                 Text(mode.title).tag(mode)
@@ -2468,7 +2500,7 @@ struct ImageStackWorkflowView: View {
                     DisclosureGroup("Registration and Canvas Limits", isExpanded: $showsAdvancedOptions) {
                         if options.canvasMode == .expanded {
                             Toggle("Learn sensor defects from dithered lights", isOn: $options.learnsMosaicDefects)
-                                .disabled(usesPrestackedPanels || calibrationSource == .automatic || calibration.dark != nil)
+                                .disabled(!canLearnSensorDefects)
                             Toggle("Automatic Canvas Memory Limit", isOn: Binding(
                                 get: { options.maximumCanvasMegasamples == nil },
                                 set: { automatic in
@@ -2703,6 +2735,10 @@ struct ImageStackWorkflowView: View {
         guard selectedFrames.count >= 2 else { return "Select at least two light frames." }
         if let group = stackGroups.first(where: { $0.inputs.count < 2 }) {
             return "\(group.title) needs at least two selected frames."
+        }
+        if options.canvasMode == .fixed, options.learnsFixedDefects, canLearnSensorDefects,
+            let group = stackGroups.first(where: { $0.inputs.count < ImageStackRequest.minimumDefectLights }) {
+            return "\(group.title) needs at least three dithered lights to learn sensor defects."
         }
         if stackGroups.count > 1 {
             let baseName = outputBaseName.trimmingCharacters(in: .whitespacesAndNewlines)

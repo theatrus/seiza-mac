@@ -2133,6 +2133,121 @@ final class LiveStackFilterSessionTests: XCTestCase {
     }
 }
 
+final class FixedStackDefectTests: XCTestCase {
+    private static let side = 160
+    /// Between the brightest star and a hot pixel averaged over four lights,
+    /// both on top of the files' BZERO.
+    private static let defectLevel: Float = 32_768 + 3_500
+    private static let hotPixels = [(30, 31), (61, 90), (88, 44), (120, 75), (140, 133)]
+
+    /// Four lights of one field, each moved on the sensor, with the same hot
+    /// photosites. Stars stay under 2500 and hot pixels read 20000.
+    private func ditheredLights(in root: URL) throws -> [URL] {
+        let side = Self.side, width = side + 20
+        let field = SyntheticFrame.noisyStarField(width: width, height: width)
+        return try [(0, 0), (7, 3), (3, 9), (11, 6)].enumerated().map { index, shift in
+            var values = (0..<side).flatMap { y in
+                field[((y + shift.1) * width + shift.0)..<((y + shift.1) * width + shift.0 + side)]
+            }
+            for (x, y) in Self.hotPixels { values[y * side + x] = 20_000 }
+            return try SyntheticFrame.write(width: side, height: side, values: values,
+                cards: SyntheticFrame.lightCards(), directory: root, name: "light-\(index).fits")
+        }
+    }
+
+    private func brightestPixel(_ url: URL) throws -> Float {
+        let data = try Data(contentsOf: url)
+        var header = 0
+        while header < data.count {
+            let block = String(decoding: data[header..<(header + 2_880)], as: UTF8.self)
+            header += 2_880
+            if stride(from: 0, to: 2_880, by: 80).contains(where: {
+                block.dropFirst($0).prefix(8) == "END     "
+            }) { break }
+        }
+        let count = Self.side * Self.side
+        XCTAssertGreaterThanOrEqual(data.count - header, count * 4)
+        return (0..<count).map { index in
+            let offset = header + index * 4
+            return Float(bitPattern: data[offset..<(offset + 4)].reduce(UInt32(0)) { $0 << 8 | UInt32($1) })
+        }.filter(\.isFinite).max() ?? 0
+    }
+
+    private func withDirectory(_ body: (URL) throws -> Void) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try body(root)
+    }
+
+    private func stack(_ lights: [URL], learning: Bool, to output: URL) throws -> ImageStackResult {
+        // Nothing but the defect map may take the hot pixels out.
+        var options = ImageStackOptions()
+        options.normalization = .none
+        options.rejection = .none
+        options.removesTransients = false
+        options.useGPU = false
+        options.learnsFixedDefects = learning
+        return try ImageStackEngine.stack(
+            request: .init(inputs: lights, output: output, options: options, calibration: .init()),
+            cancellation: .init(), progress: { _ in })
+    }
+
+    func testLearningKeepsHotPixelsOutOfAFixedStack() throws {
+        try withDirectory { root in
+            let lights = try ditheredLights(in: root)
+            let output = root.appendingPathComponent("stack.fits")
+            let result = try stack(lights, learning: true, to: output)
+            XCTAssertEqual(result.acceptedFrames, 4)
+            XCTAssertLessThan(try brightestPixel(output), Self.defectLevel)
+            XCTAssertEqual(result.referenceNote, "Learned 5 sensor defects from 4 lights.")
+        }
+    }
+
+    func testFixedStacksKeepTheirPixelsUnlessLearningIsOn() throws {
+        try withDirectory { root in
+            let output = root.appendingPathComponent("stack.fits")
+            let result = try stack(try ditheredLights(in: root), learning: false, to: output)
+            XCTAssertEqual(result.acceptedFrames, 4)
+            XCTAssertGreaterThan(try brightestPixel(output), Self.defectLevel)
+            XCTAssertNil(result.referenceNote)
+        }
+    }
+
+    private func request(lights: Int = 3, learning: Bool = true, dark: Bool = false,
+                         prestacked: Bool = false) -> ImageStackRequest {
+        var options = ImageStackOptions()
+        options.learnsFixedDefects = learning
+        return ImageStackRequest(inputs: (0..<lights).map { URL(fileURLWithPath: "/light-\($0).fits") },
+            output: URL(fileURLWithPath: "/stack.fits"), options: options,
+            calibration: .init(dark: dark ? URL(fileURLWithPath: "/dark.fits") : nil),
+            inputsArePrestacked: prestacked)
+    }
+
+    func testFixedLearningIsOptInAndNeedsRawLightsWithoutADark() {
+        XCTAssertFalse(ImageStackOptions().learnsFixedDefects)
+        XCTAssertTrue(request().canLearnDefects)
+        XCTAssertFalse(request(learning: false).canLearnDefects)
+        XCTAssertFalse(request(dark: true).canLearnDefects)
+        XCTAssertFalse(request(prestacked: true).canLearnDefects)
+    }
+
+    func testFixedLearningAsksForThreeLightsInsteadOfSkipping() throws {
+        XCTAssertThrowsError(try request(lights: 2).validate()) {
+            XCTAssertTrue($0.localizedDescription.contains("at least three"), $0.localizedDescription)
+        }
+        XCTAssertNoThrow(try request(lights: 3).validate())
+        XCTAssertNoThrow(try request(lights: 2, learning: false).validate())
+        XCTAssertNoThrow(try request(lights: 2, dark: true).validate())
+    }
+
+    func testFixedLearningLeavesSavedStackOptionsAlone() throws {
+        var options = ImageStackOptions()
+        options.learnsFixedDefects = true
+        XCTAssertEqual(try options.jsonData, try ImageStackOptions().jsonData)
+    }
+}
+
 final class MosaicStackingBoundaryTests: XCTestCase {
     func testCanvasModeBringsItsOverlapUntilTheUserSetsOne() {
         var options = ImageStackOptions()
@@ -2289,11 +2404,11 @@ final class MosaicStackingBoundaryTests: XCTestCase {
         options.canvasMode = .expanded
         let output = root.appendingPathComponent("mosaic.fits")
         XCTAssertTrue(ImageStackRequest(inputs: inputs, output: output, options: options,
-            calibration: .init()).canLearnMosaicDefects)
+            calibration: .init()).canLearnDefects)
         XCTAssertFalse(ImageStackRequest(inputs: inputs, output: output, options: options,
-            calibration: .init(), inputsArePrestacked: true).canLearnMosaicDefects)
+            calibration: .init(), inputsArePrestacked: true).canLearnDefects)
         XCTAssertFalse(ImageStackRequest(inputs: inputs, output: output, options: options,
-            calibration: .init(dark: older)).canLearnMosaicDefects)
+            calibration: .init(dark: older)).canLearnDefects)
     }
 
     func testAutomaticCanvasBudgetReservesMemoryAndCapsLargeMachines() throws {
